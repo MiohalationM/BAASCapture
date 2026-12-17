@@ -131,8 +131,9 @@ final class FloatingHUDController {
         let app = nsAppearance(for: mode)
         panel.appearance = app
         loupePanel?.appearance = app
-        panel.isOpaque = (material == .solid)
+        panel.isOpaque = false
         panel.backgroundColor = .clear
+        panel.invalidateShadow()
     }
 
     private func applyMiniMode(_ mini: Bool) {

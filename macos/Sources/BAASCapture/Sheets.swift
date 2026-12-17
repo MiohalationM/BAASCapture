@@ -372,7 +372,8 @@ struct SettingsSheet: View {
                                     startRecording(for: action)
                                 } label: {
                                     Text(recordingAction == action ? "按下组合键…" : vm.shortcuts.spec(for: action).displayString)
-                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .tracking(0.6)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 4)
                                         .background(

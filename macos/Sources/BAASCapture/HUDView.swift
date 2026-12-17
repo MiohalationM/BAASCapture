@@ -11,7 +11,8 @@ struct StudioTheme {
     }
 
     var vibrancyScrim: Color {
-        isDark ? Color(red: 0.075, green: 0.082, blue: 0.102).opacity(0.64) : Color.white.opacity(0.72)
+        // Ultra-light tint so true macOS behind-window frosted glass remains clearly visible
+        isDark ? Color.black.opacity(0.14) : Color.white.opacity(0.10)
     }
 
     var chromeBar: Color {
@@ -31,7 +32,8 @@ struct StudioTheme {
     }
 
     var previewWell: Color {
-        isDark ? Color(red: 0.055, green: 0.060, blue: 0.075) : Color(red: 0.105, green: 0.118, blue: 0.145)
+        // Subtle neutral specimen backdrop in both light & dark modes (never harsh black in Light mode)
+        isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.045)
     }
 
     var hairline: Color {
@@ -87,7 +89,7 @@ struct HUDRootView: View {
     var body: some View {
         ZStack {
             if vm.surfaceMaterial == .vibrancy {
-                VisualEffectSurface(material: .hudWindow, blendingMode: .behindWindow)
+                VisualEffectSurface(material: .popover, blendingMode: .behindWindow)
                     .ignoresSafeArea()
                 theme.vibrancyScrim.ignoresSafeArea()
             } else {
@@ -119,6 +121,7 @@ struct HUDRootView: View {
                     BottomFooterBar(vm: vm, theme: theme)
                 }
             }
+            .ignoresSafeArea(.container, edges: .top)
 
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(theme.emerald, lineWidth: 2)
@@ -164,9 +167,9 @@ private struct TopChromeBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            // Row 1: Quiet macOS Title Bar
+            // Row 1: Quiet macOS Title Bar aligned cleanly with native close button
             HStack(spacing: 6) {
-                Spacer().frame(width: 24)
+                Spacer().frame(width: 22)
 
                 Text(AppBrand.displayName)
                     .font(.system(size: 12.5, weight: .semibold))
@@ -257,6 +260,7 @@ private struct TopChromeBar: View {
                         .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
 
                     Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
@@ -286,6 +290,7 @@ private struct TopChromeBar: View {
                         .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
 
                     Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
 
@@ -308,13 +313,16 @@ private struct TopChromeBar: View {
                         .padding(.trailing, 8)
                 }
             }
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .background(
+                vm.surfaceMaterial == .vibrancy ? theme.surface.opacity(0.45) : theme.surface,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.hairline))
         }
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 9)
         .padding(.bottom, 9)
-        .background(theme.chromeBar.opacity(vm.surfaceMaterial == .vibrancy ? 0.45 : 1.0))
+        .background(vm.surfaceMaterial == .vibrancy ? Color.clear : theme.chromeBar)
     }
 
     private func shortLocale(_ loc: String) -> String {
@@ -438,22 +446,24 @@ private struct MissionFocusSection: View {
                                 .resizable()
                                 .interpolation(.high)
                                 .aspectRatio(contentMode: .fit)
-                                .frame(maxWidth: .infinity, maxHeight: 48)
+                                .frame(maxWidth: .infinity, maxHeight: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .shadow(color: Color.black.opacity(theme.isDark ? 0.35 : 0.14), radius: 2, y: 1)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                             Text(ref.locale)
                                 .font(.system(size: 9, weight: .medium, design: .monospaced))
-                                .foregroundStyle(Color.white.opacity(0.65))
+                                .foregroundStyle(theme.textMuted)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
-                                .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                                .background(theme.surface.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
                                 .padding(4)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 60)
+                        .frame(height: 56)
                         .overlay(
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(theme.hairlineStrong)
+                                .strokeBorder(theme.hairline)
                         )
                     }
 
@@ -601,7 +611,7 @@ private struct InstantReviewStrip: View {
                 Button {
                     vm.openLoupe(for: task.key)
                 } label: {
-                    ZStack(alignment: .bottomLeading) {
+                    ZStack {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(theme.previewWell)
                         if let focusImg = vm.loadLocalImage(path: capture.focusPath) {
@@ -609,15 +619,10 @@ private struct InstantReviewStrip: View {
                                 .resizable()
                                 .interpolation(.high)
                                 .aspectRatio(contentMode: .fit)
-                                .padding(3)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .shadow(color: Color.black.opacity(theme.isDark ? 0.35 : 0.14), radius: 2, y: 1)
+                                .padding(4)
                         }
-                        Text("1:1")
-                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3.5))
-                            .padding(4)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 70)
@@ -627,14 +632,14 @@ private struct InstantReviewStrip: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("大图检视 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
+                .help("局部 1:1 · 点击查看大图 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
 
                 Button {
                     vm.openLoupe(for: task.key)
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.black)
+                            .fill(theme.previewWell)
                         if let thumbImg = vm.loadLocalImage(path: capture.thumbPath) {
                             Image(nsImage: thumbImg)
                                 .resizable()
@@ -645,7 +650,7 @@ private struct InstantReviewStrip: View {
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(3.5)
-                            .background(Color.black.opacity(0.68), in: Circle())
+                            .background(Color.black.opacity(0.62), in: Circle())
                             .padding(4)
                     }
                     .frame(width: 124, height: 70)
@@ -655,7 +660,7 @@ private struct InstantReviewStrip: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help("大图检视 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
+                .help("整屏缩略图 · 点击查看大图 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
             }
 
             Text(telemetryText)
@@ -665,7 +670,7 @@ private struct InstantReviewStrip: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(theme.chromeBar.opacity(vm.surfaceMaterial == .vibrancy ? 0.35 : 0.72))
+        .background(vm.surfaceMaterial == .vibrancy ? Color.clear : theme.chromeBar.opacity(0.72))
     }
 }
 
@@ -933,7 +938,7 @@ private struct BottomFooterBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(theme.chromeBar.opacity(vm.surfaceMaterial == .vibrancy ? 0.45 : 1.0))
+        .background(vm.surfaceMaterial == .vibrancy ? Color.clear : theme.chromeBar)
     }
 }
 
@@ -1102,8 +1107,9 @@ private struct KeycapPill: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-            .padding(.horizontal, 5)
+            .font(.system(size: 10.5, weight: .medium))
+            .tracking(0.6)
+            .padding(.horizontal, 5.5)
             .padding(.vertical, 1.5)
             .background(
                 inverted ? Color.white.opacity(0.20) : theme.canvas.opacity(0.8),
