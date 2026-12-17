@@ -1,0 +1,41 @@
+# macOS & IDE
+.DS_Store
+*.swp
+.vscode/
+.idea/
+xcuserdata/
+
+# Build outputs (anchored /build/ avoids matching Sources/*/Build/ on case-insensitive APFS)
+DerivedData/
+.build/
+/build/
+/macos/.build/
+/macos/build/
+/dist/
+*.xcresult
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+.swiftpm/xcode/xcuserdata/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# Local signing & secrets
+Config/LocalSigning.xcconfig
+project.yml.local
+.env
+.env.*
+!.env.example
+*.mobileprovision
+*.p12
+*.cer
+*.key
+
+# Release binaries
+*.dmg
+*.app
+dist/**/*.zip

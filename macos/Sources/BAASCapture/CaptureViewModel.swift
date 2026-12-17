@@ -1,0 +1,627 @@
+import AppKit
+import Foundation
+import Observation
+import BAASCaptureCore
+
+@MainActor
+@Observable
+final class CaptureViewModel {
+    // Persistent configuration
+    var repoRoot: String
+    var pythonPath: String
+    var selectedSerial: String
+    var selectedLocale: String
+    var selectedModule: String
+    var shortcuts: ShortcutMap
+    var soundEnabled: Bool
+    var appearanceMode: AppearanceMode
+    var surfaceMaterial: SurfaceMaterial
+    var autoDimOnUnfocus: Bool
+    var isMiniMode: Bool = false
+    var isHUDHovered: Bool = true
+
+    // Backend & Device state
+    var backendReady = false
+    var backendStatusText = "正在启动本地引擎..."
+    var backendError: String?
+    var devices: [ADBDevice] = []
+    var adbAvailable = true
+    var deviceHealth: DeviceHealth = .disconnected
+    var isScanningDevices = false
+
+    // Repo & Session state
+    var auditSummary: RepoAuditSummary?
+    var modules: [ModuleSummary] = []
+    var navigator = SessionNavigator()
+    var sessionDir: String = ""
+    var moduleDisplayName: String = ""
+    var modulePriority: String = ""
+    var planSource: String?
+    var gitBranch: String = ""
+    var gitDirtyCount: Int = 0
+
+    // Capture & UI state
+    var isCapturing = false
+    var isVerifying = false
+    var statusBanner: String?
+    var statusBannerIsError = false
+    var captureFlashToken: Int = 0
+    var imageVersionToken: Int = 0
+    var showLoupe = false
+    var showDevicePopover = false
+    var showAuditSheet = false
+    var showSettingsSheet = false
+    var verifyReport: VerifyReport?
+    var showVerifySheet = false
+
+    // Callbacks wired by FloatingHUDController
+    var onToggleLoupeWindow: ((Bool) -> Void)?
+    var onToggleHUDVisibility: (() -> Void)?
+    var onShortcutsChanged: ((ShortcutMap) -> Void)?
+    var onAppearanceChanged: ((AppearanceMode, SurfaceMaterial) -> Void)?
+    var onAlphaChanged: ((CGFloat) -> Void)?
+    var onMiniModeChanged: ((Bool) -> Void)?
+
+    private let processManager = BackendProcessManager()
+    private var client: BackendClient?
+    private var healthTimer: Timer?
+    private var hudSyncTimer: Timer?
+    private var lastSeenControlSeq: Int?
+    private var lastSeenPlansMtime: Double = 0
+    private var imageCache: [String: NSImage] = [:]
+
+    init() {
+        let defaults = UserDefaults.standard
+        let defaultRepo = "\(NSHomeDirectory())/Projects/BAAlis/blue_archive_auto_script"
+        self.repoRoot = defaults.string(forKey: AppBrand.defaultsKey("repoRoot")) ?? defaultRepo
+        self.pythonPath = defaults.string(forKey: AppBrand.defaultsKey("pythonPath")) ?? ""
+        self.selectedSerial = defaults.string(forKey: AppBrand.defaultsKey("selectedSerial")) ?? ""
+        self.selectedLocale = defaults.string(forKey: AppBrand.defaultsKey("selectedLocale")) ?? "Global_zh-tw"
+        self.selectedModule = defaults.string(forKey: AppBrand.defaultsKey("selectedModule")) ?? "total_assault"
+        self.soundEnabled = defaults.object(forKey: AppBrand.defaultsKey("soundEnabled")) as? Bool ?? true
+        if let rawApp = defaults.string(forKey: AppBrand.defaultsKey("appearanceMode")),
+           let mode = AppearanceMode(rawValue: rawApp) {
+            self.appearanceMode = mode
+        } else {
+            self.appearanceMode = .system
+        }
+        if let rawMat = defaults.string(forKey: AppBrand.defaultsKey("surfaceMaterial")),
+           let mat = SurfaceMaterial(rawValue: rawMat) {
+            self.surfaceMaterial = mat
+        } else {
+            self.surfaceMaterial = .solid
+        }
+        self.autoDimOnUnfocus = defaults.object(forKey: AppBrand.defaultsKey("autoDimOnUnfocus")) as? Bool ?? false
+
+        if let data = defaults.data(forKey: AppBrand.defaultsKey("shortcuts")),
+           let decoded = try? JSONDecoder().decode(ShortcutMap.self, from: data) {
+            self.shortcuts = decoded
+        } else {
+            self.shortcuts = ShortcutMap()
+        }
+    }
+
+    func savePreferences() {
+        let defaults = UserDefaults.standard
+        defaults.set(repoRoot, forKey: AppBrand.defaultsKey("repoRoot"))
+        defaults.set(pythonPath, forKey: AppBrand.defaultsKey("pythonPath"))
+        defaults.set(selectedSerial, forKey: AppBrand.defaultsKey("selectedSerial"))
+        defaults.set(selectedLocale, forKey: AppBrand.defaultsKey("selectedLocale"))
+        defaults.set(selectedModule, forKey: AppBrand.defaultsKey("selectedModule"))
+        defaults.set(soundEnabled, forKey: AppBrand.defaultsKey("soundEnabled"))
+        defaults.set(appearanceMode.rawValue, forKey: AppBrand.defaultsKey("appearanceMode"))
+        defaults.set(surfaceMaterial.rawValue, forKey: AppBrand.defaultsKey("surfaceMaterial"))
+        defaults.set(autoDimOnUnfocus, forKey: AppBrand.defaultsKey("autoDimOnUnfocus"))
+        if let encoded = try? JSONEncoder().encode(shortcuts) {
+            defaults.set(encoded, forKey: AppBrand.defaultsKey("shortcuts"))
+        }
+    }
+
+    func updateShortcut(_ spec: ShortcutSpec, for action: HotKeyAction) {
+        shortcuts.set(spec, for: action)
+        savePreferences()
+        onShortcutsChanged?(shortcuts)
+    }
+
+    func resetShortcuts() {
+        shortcuts.resetDefaults()
+        savePreferences()
+        onShortcutsChanged?(shortcuts)
+    }
+
+    func updateAppearance(_ mode: AppearanceMode) {
+        appearanceMode = mode
+        savePreferences()
+        onAppearanceChanged?(appearanceMode, surfaceMaterial)
+    }
+
+    func updateSurfaceMaterial(_ material: SurfaceMaterial) {
+        surfaceMaterial = material
+        savePreferences()
+        onAppearanceChanged?(appearanceMode, surfaceMaterial)
+    }
+
+    func updateAutoDim(_ enabled: Bool) {
+        autoDimOnUnfocus = enabled
+        savePreferences()
+        updatePanelAlpha()
+    }
+
+    func setHUDHovered(_ hovered: Bool) {
+        isHUDHovered = hovered
+        updatePanelAlpha()
+    }
+
+    func updatePanelAlpha() {
+        let target: CGFloat = (autoDimOnUnfocus && !isHUDHovered) ? 0.76 : 1.0
+        onAlphaChanged?(target)
+    }
+
+    func toggleMiniMode() {
+        isMiniMode.toggle()
+        onMiniModeChanged?(isMiniMode)
+    }
+
+    var currentDeviceButtonLabel: String {
+        if let dev = devices.first(where: { $0.serial == selectedSerial }) {
+            let shortSerial = dev.serial.replacingOccurrences(of: "127.0.0.1:", with: ":")
+            return dev.model.isEmpty ? shortSerial : "\(dev.model) \(shortSerial)"
+        }
+        if !selectedSerial.isEmpty {
+            return selectedSerial.replacingOccurrences(of: "127.0.0.1:", with: ":")
+        }
+        return "未连接设备"
+    }
+
+    func copyMCPConfigSnippet() {
+        let python = pythonPath.isEmpty
+            ? (BackendProcessManager.resolvePythonBinary(preferred: nil) ?? "python3")
+            : pythonPath
+        let mcpScript = BackendProcessManager.resolveBackendScript()?
+            .deletingLastPathComponent()
+            .appendingPathComponent("mcp_server.py").path
+            ?? "\(NSHomeDirectory())/Projects/BAASCapture/backend/mcp_server.py"
+        let snippet = """
+        {
+          "mcpServers": {
+            "baas-capture": {
+              "command": "\(python)",
+              "args": ["\(mcpScript)", "--repo", "\(repoRoot)"]
+            }
+          }
+        }
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(snippet, forType: .string)
+        showBanner("已复制 MCP 接入配置 JSON", isError: false)
+    }
+
+    func start() async {
+        backendReady = false
+        backendError = nil
+        backendStatusText = "正在启动共享引擎..."
+        do {
+            let url = try await processManager.start(
+                repoRoot: repoRoot,
+                preferredPython: pythonPath.isEmpty ? nil : pythonPath
+            )
+            self.client = BackendClient(baseURL: url)
+            self.backendReady = true
+            self.backendStatusText = "就绪"
+
+            await refreshDevices(probeLocal: false)
+            if devices.isEmpty {
+                await refreshDevices(probeLocal: true)
+            }
+            await reloadRepoAndSession()
+            await syncHUDState(applyRemoteControl: false)
+            startHealthPolling()
+            startHUDSyncPolling()
+        } catch {
+            backendError = error.localizedDescription
+            backendStatusText = "引擎启动失败"
+        }
+    }
+
+    func shutdown() {
+        healthTimer?.invalidate()
+        healthTimer = nil
+        hudSyncTimer?.invalidate()
+        hudSyncTimer = nil
+        processManager.stop()
+    }
+
+    private func startHUDSyncPolling() {
+        hudSyncTimer?.invalidate()
+        // Zero-ADB local JSON check every 2s for instant MCP plan/locale auto-refresh
+        hudSyncTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.syncHUDState(applyRemoteControl: true)
+            }
+        }
+    }
+
+    private func syncHUDState(applyRemoteControl: Bool) async {
+        guard let client else { return }
+        guard let state = try? await client.hudState(repoRoot: repoRoot) else { return }
+
+        self.gitBranch = state.git.branch
+        self.gitDirtyCount = state.git.dirtyCount
+
+        if lastSeenControlSeq == nil {
+            lastSeenControlSeq = state.seq
+            lastSeenPlansMtime = state.plansMtime
+            return
+        }
+
+        if applyRemoteControl, let prevSeq = lastSeenControlSeq, state.seq > prevSeq {
+            lastSeenControlSeq = state.seq
+            lastSeenPlansMtime = state.plansMtime
+            var changedLocaleOrMod = false
+            if let loc = state.locale, !loc.isEmpty, loc != selectedLocale {
+                selectedLocale = loc
+                changedLocaleOrMod = true
+            }
+            if let mod = state.module, !mod.isEmpty, mod != selectedModule {
+                selectedModule = mod
+                changedLocaleOrMod = true
+            }
+            if let gaps = state.gapsOnly {
+                navigator.gapsOnly = gaps
+            }
+            savePreferences()
+            if changedLocaleOrMod {
+                await reloadModulesAndTasks()
+            } else {
+                await reloadTasks()
+            }
+            if let note = state.note, !note.isEmpty {
+                showBanner(note, isError: false)
+            }
+            return
+        }
+
+        if state.plansMtime > lastSeenPlansMtime {
+            lastSeenPlansMtime = state.plansMtime
+            await reloadTasks()
+            showBanner("已自动同步最新 MCP 采集清单", isError: false)
+        }
+    }
+
+    private func startHealthPolling() {
+        healthTimer?.invalidate()
+        // Lightweight 15s idle poll (single-shell wm size + pointer_location, zero dumpsys wakeups)
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshDeviceHealth()
+            }
+        }
+    }
+
+    func refreshDevices(probeLocal: Bool) async {
+        guard let client else { return }
+        isScanningDevices = true
+        defer { isScanningDevices = false }
+        do {
+            let resp = try await client.listDevices(probeLocal: probeLocal)
+            self.adbAvailable = resp.adbAvailable
+            self.devices = resp.devices
+            if selectedSerial.isEmpty || !resp.devices.contains(where: { $0.serial == selectedSerial }) {
+                if let ready = resp.devices.first(where: \.isReady) {
+                    selectedSerial = ready.serial
+                    savePreferences()
+                }
+            }
+            await refreshDeviceHealth()
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    func connectCustomDevice(address: String) async -> String {
+        guard let client else { return "后端未就绪" }
+        do {
+            let res = try await client.connectDevice(address: address)
+            if res.ok {
+                selectedSerial = address.trimmingCharacters(in: .whitespacesAndNewlines)
+                savePreferences()
+                await refreshDevices(probeLocal: false)
+            }
+            return res.message ?? (res.ok ? "连接成功" : "连接失败")
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func selectDevice(_ serial: String) async {
+        selectedSerial = serial
+        savePreferences()
+        await refreshDeviceHealth()
+    }
+
+    func refreshDeviceHealth() async {
+        guard let client else { return }
+        guard !selectedSerial.isEmpty else {
+            deviceHealth = .disconnected
+            return
+        }
+        do {
+            deviceHealth = try await client.deviceHealth(serial: selectedSerial)
+        } catch {
+            deviceHealth = .disconnected
+        }
+    }
+
+    func fixPointerLocation() async {
+        guard let client, !selectedSerial.isEmpty else { return }
+        do {
+            let res = try await client.fixPointerLocation(serial: selectedSerial)
+            showBanner(res.ok ? "已关闭 pointer_location 指针显示" : (res.message ?? "关闭失败"), isError: !res.ok)
+            await refreshDeviceHealth()
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    func reloadRepoAndSession() async {
+        guard let client else { return }
+        do {
+            let audit = try await client.repoAudit(repoRoot: repoRoot)
+            self.auditSummary = audit
+            if !audit.locales.isEmpty && !audit.locales.contains(selectedLocale) {
+                selectedLocale = audit.locales[0]
+            }
+            await reloadModulesAndTasks()
+        } catch {
+            showBanner("读取 BAAS 仓库失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func switchLocale(_ locale: String) async {
+        selectedLocale = locale
+        savePreferences()
+        await reloadModulesAndTasks()
+    }
+
+    func switchModule(_ module: String) async {
+        selectedModule = module
+        savePreferences()
+        await reloadTasks()
+    }
+
+    func jumpToHotspot(_ hotspot: AuditHotspot) async {
+        selectedLocale = hotspot.locale
+        selectedModule = hotspot.module
+        savePreferences()
+        showAuditSheet = false
+        await reloadModulesAndTasks()
+    }
+
+    private func reloadModulesAndTasks() async {
+        guard let client else { return }
+        do {
+            let modResp = try await client.listModules(repoRoot: repoRoot, locale: selectedLocale)
+            self.modules = modResp.modules
+            if !modResp.modules.isEmpty && !modResp.modules.contains(where: { $0.id == selectedModule }) {
+                selectedModule = modResp.modules[0].id
+            }
+            await reloadTasks()
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    func reloadTasks() async {
+        guard let client else { return }
+        do {
+            let resp = try await client.sessionTasks(
+                repoRoot: repoRoot,
+                locale: selectedLocale,
+                module: selectedModule
+            )
+            self.sessionDir = resp.sessionDir
+            self.moduleDisplayName = resp.displayName
+            self.modulePriority = resp.priority
+            self.planSource = resp.planSource
+            let keepGapsOnly = navigator.gapsOnly
+            self.navigator = SessionNavigator(
+                tasks: resp.tasks,
+                gapsOnly: keepGapsOnly,
+                activeKey: nil,
+                lastCapturedKey: resp.lastCapturedKey
+            )
+            imageCache.removeAll()
+            imageVersionToken += 1
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    // MARK: - Hotkey Actions
+
+    func handleHotKey(_ action: HotKeyAction) {
+        switch action {
+        case .capture:
+            Task { await captureCurrent() }
+        case .retakeLast:
+            Task { await retakeLast() }
+        case .skipNext:
+            skipCurrent()
+        case .previousItem:
+            movePrevious()
+        case .toggleLoupe:
+            toggleLoupe()
+        case .toggleHUD:
+            onToggleHUDVisibility?()
+        }
+    }
+
+    func captureCurrent() async {
+        guard let client else { return }
+        guard !isCapturing else { return }
+        guard let task = navigator.activeTask else {
+            showBanner("当前列表没有待拍项", isError: false)
+            return
+        }
+        guard !selectedSerial.isEmpty, deviceHealth.connected else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("请先连接并选择一台 ADB 设备", isError: true)
+            showDevicePopover = true
+            return
+        }
+
+        isCapturing = true
+        defer { isCapturing = false }
+
+        do {
+            let resp = try await client.capture(
+                serial: selectedSerial,
+                repoRoot: repoRoot,
+                locale: selectedLocale,
+                module: selectedModule,
+                key: task.key
+            )
+            let cap = resp.capture
+            invalidateCachedImages(for: cap)
+            navigator.recordCapture(cap)
+            captureFlashToken += 1
+            imageVersionToken += 1
+
+            if cap.quality.isError || cap.quality.isWarning {
+                if soundEnabled { SoundFeedback.playWarning() }
+                if let first = cap.quality.warnings.first {
+                    showBanner(first.message, isError: cap.quality.isError)
+                }
+            } else {
+                if soundEnabled { SoundFeedback.playShutter() }
+                showBanner("已无损拍摄 #\(task.index) \(task.title)", isError: false)
+            }
+        } catch {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("拍摄失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func retakeLast() async {
+        guard let client else { return }
+        guard let key = navigator.prepareRetakeLast() else {
+            showBanner("还没有可撤回重拍的截图", isError: false)
+            return
+        }
+        _ = try? await client.clearCapture(locale: selectedLocale, module: selectedModule, key: key)
+        if soundEnabled { SoundFeedback.playStep() }
+        showBanner("已撤回 \(key)，切换到正确画面后按 \(shortcuts.spec(for: .capture).displayString) 重拍", isError: false)
+    }
+
+    func clearCapture(key: String) async {
+        guard let client else { return }
+        _ = try? await client.clearCapture(locale: selectedLocale, module: selectedModule, key: key)
+        navigator.clearCapture(key: key)
+        navigator.select(key: key)
+        imageVersionToken += 1
+    }
+
+    func skipCurrent() {
+        navigator.skipCurrent()
+        if soundEnabled { SoundFeedback.playStep() }
+    }
+
+    func movePrevious() {
+        navigator.movePrevious()
+        if soundEnabled { SoundFeedback.playStep() }
+    }
+
+    func toggleLoupe() {
+        guard navigator.lastCapturedTask != nil else {
+            showBanner("先拍一张后即可预览大图", isError: false)
+            return
+        }
+        showLoupe.toggle()
+        onToggleLoupeWindow?(showLoupe)
+    }
+
+    func openLoupe(for key: String? = nil) {
+        if let key, let match = navigator.tasks.first(where: { $0.key == key && $0.isCaptured }) {
+            navigator.lastCapturedKey = match.key
+        }
+        guard navigator.lastCapturedTask != nil else { return }
+        showLoupe = true
+        onToggleLoupeWindow?(true)
+    }
+
+    func closeLoupe() {
+        showLoupe = false
+        onToggleLoupeWindow?(false)
+    }
+
+    func runVerify() async {
+        guard let client else { return }
+        isVerifying = true
+        defer { isVerifying = false }
+        do {
+            verifyReport = try await client.verifyModule(
+                repoRoot: repoRoot,
+                locale: selectedLocale,
+                module: selectedModule
+            )
+            showVerifySheet = true
+        } catch {
+            showBanner("校验失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func copySessionPath() {
+        guard !sessionDir.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(sessionDir, forType: .string)
+        showBanner("已复制 Session 目录，可直接发给 AI 批量精裁", isError: false)
+    }
+
+    func revealSessionInFinder() {
+        guard !sessionDir.isEmpty else { return }
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: sessionDir)
+    }
+
+    func copyDiagnosticSummary() {
+        let raw = """
+        App: \(AppBrand.displayName) \(AppBrand.versionDisplay) (\(AppBrand.bundleIdentifier))
+        BackendReady: \(backendReady)
+        Repo: \(repoRoot)
+        Locale/Module: \(selectedLocale) / \(selectedModule)
+        DeviceConnected: \(deviceHealth.connected) (\(deviceHealth.width)x\(deviceHealth.height), ptrOff=\(deviceHealth.pointerLocationOff))
+        Progress: \(navigator.capturedCount)/\(navigator.totalCount)
+        """
+        let redacted = DiagnosticRedactor.redact(raw)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(redacted, forType: .string)
+        showBanner("已复制脱敏诊断摘要", isError: false)
+    }
+
+    // MARK: - Local Image Loading
+
+    func loadLocalImage(path: String?) -> NSImage? {
+        guard let path, !path.isEmpty else { return nil }
+        let cacheKey = "\(path)#\(imageVersionToken)"
+        if let cached = imageCache[cacheKey] {
+            return cached
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let img = NSImage(data: data) else {
+            return nil
+        }
+        imageCache[cacheKey] = img
+        return img
+    }
+
+    private func invalidateCachedImages(for record: CaptureRecord) {
+        let paths = [record.rawPath, record.focusPath, record.thumbPath, record.loupePath]
+        for p in paths {
+            imageCache = imageCache.filter { !$0.key.hasPrefix(p) }
+        }
+    }
+
+    func showBanner(_ message: String, isError: Bool) {
+        statusBanner = message
+        statusBannerIsError = isError
+    }
+}

@@ -1,0 +1,157 @@
+import Foundation
+
+public enum BackendClientError: Error, LocalizedError {
+    case invalidURL
+    case serverError(String)
+    case transportError(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "无效的本地服务地址"
+        case .serverError(let msg): return msg
+        case .transportError(let msg): return "无法连接本地后端：\(msg)"
+        }
+    }
+}
+
+private struct ErrorEnvelope: Decodable {
+    let error: String?
+}
+
+public actor BackendClient {
+    public let baseURL: URL
+    private let session: URLSession
+    private let decoder = JSONDecoder()
+
+    public init(baseURL: URL) {
+        self.baseURL = baseURL
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        config.timeoutIntervalForResource = 30
+        self.session = URLSession(configuration: config)
+    }
+
+    public nonisolated func imageURL(for filePath: String) -> URL? {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("image"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "path", value: filePath)]
+        return comps?.url
+    }
+
+    public func health() async throws -> BackendHealthResponse {
+        try await get("health")
+    }
+
+    public func hudState(repoRoot: String) async throws -> HUDStateResponse {
+        try await get("hud/state", query: ["repo": repoRoot])
+    }
+
+    public func listDevices(probeLocal: Bool = false) async throws -> DeviceListResponse {
+        try await get("devices", query: probeLocal ? ["probe": "1"] : [:])
+    }
+
+    public func connectDevice(address: String) async throws -> SimpleActionResponse {
+        try await post("devices/connect", body: ["address": address])
+    }
+
+    public func deviceHealth(serial: String) async throws -> DeviceHealth {
+        try await get("devices/health", query: ["serial": serial])
+    }
+
+    public func fixPointerLocation(serial: String) async throws -> SimpleActionResponse {
+        try await post("devices/fix-pointer", body: ["serial": serial])
+    }
+
+    public func repoAudit(repoRoot: String) async throws -> RepoAuditSummary {
+        try await get("repo/audit", query: ["repo": repoRoot])
+    }
+
+    public func listModules(repoRoot: String, locale: String) async throws -> ModuleListResponse {
+        try await get("repo/modules", query: ["repo": repoRoot, "locale": locale])
+    }
+
+    public func sessionTasks(repoRoot: String, locale: String, module: String) async throws -> SessionTasksResponse {
+        try await get("session/tasks", query: ["repo": repoRoot, "locale": locale, "module": module])
+    }
+
+    public func capture(
+        serial: String,
+        repoRoot: String,
+        locale: String,
+        module: String,
+        key: String
+    ) async throws -> CaptureActionResponse {
+        try await post(
+            "capture",
+            body: [
+                "serial": serial,
+                "repo": repoRoot,
+                "locale": locale,
+                "module": module,
+                "key": key
+            ]
+        )
+    }
+
+    public func clearCapture(locale: String, module: String, key: String) async throws -> SimpleActionResponse {
+        try await post(
+            "capture/clear",
+            body: [
+                "locale": locale,
+                "module": module,
+                "key": key
+            ]
+        )
+    }
+
+    public func verifyModule(repoRoot: String, locale: String, module: String) async throws -> VerifyReport {
+        try await post(
+            "verify",
+            body: [
+                "repo": repoRoot,
+                "locale": locale,
+                "module": module
+            ]
+        )
+    }
+
+    private func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
+        var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        if !query.isEmpty {
+            comps?.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = comps?.url else { throw BackendClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        return try await execute(req)
+    }
+
+    private func post<T: Decodable>(_ path: String, body: [String: Any]) async throws -> T {
+        let url = baseURL.appendingPathComponent(path)
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await execute(req)
+    }
+
+    private func execute<T: Decodable>(_ req: URLRequest) async throws -> T {
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw BackendClientError.transportError(error.localizedDescription)
+        }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if let env = try? decoder.decode(ErrorEnvelope.self, from: data), let err = env.error {
+                throw BackendClientError.serverError(err)
+            }
+            throw BackendClientError.serverError("HTTP \(http.statusCode)")
+        }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw BackendClientError.serverError("解析返回失败：\(error.localizedDescription)")
+        }
+    }
+}

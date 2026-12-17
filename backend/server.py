@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""Cross-platform localhost HTTP API backend for BAAS Capture.
+
+Designed to be driven by any thin native shell (macOS SwiftUI, future Windows/Linux UI)
+while reusing BAAS's own Python/OpenCV stack with zero drift.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, Optional, Tuple
+
+import cv2
+
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+import adb_manager  # noqa: E402
+import baas_scanner  # noqa: E402
+import image_ops  # noqa: E402
+
+
+def default_sessions_root() -> str:
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/BAASCapture/sessions")
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+        return os.path.join(base, "BAASCapture", "sessions")
+    return os.path.expanduser("~/.local/share/BAASCapture/sessions")
+
+
+def safe_segment(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", value.strip())
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError("Invalid identifier segment: %r" % value)
+    return cleaned
+
+
+class SessionStore:
+    """Manages lossless raw capture sessions and dynamic AI plans outside the BAAS git repository."""
+
+    def __init__(self, sessions_root: str):
+        self.sessions_root = os.path.abspath(sessions_root)
+        self.base_dir = os.path.dirname(self.sessions_root)
+        self.plans_root = os.path.join(self.base_dir, "plans")
+        self.hud_state_path = os.path.join(self.base_dir, "hud_control.json")
+        os.makedirs(self.sessions_root, exist_ok=True)
+        os.makedirs(self.plans_root, exist_ok=True)
+
+    def load_hud_control(self) -> Dict[str, Any]:
+        if not os.path.isfile(self.hud_state_path):
+            return {"seq": 0, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
+        try:
+            with open(self.hud_state_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                data.setdefault("seq", 0)
+                return data
+        except Exception:
+            pass
+        return {"seq": 0, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
+
+    def push_hud_control(
+        self,
+        locale: Optional[str] = None,
+        module: Optional[str] = None,
+        gaps_only: Optional[bool] = None,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        cur = self.load_hud_control()
+        cur["seq"] = int(cur.get("seq", 0)) + 1
+        if locale is not None:
+            cur["locale"] = locale
+        if module is not None:
+            cur["module"] = module
+        if gaps_only is not None:
+            cur["gapsOnly"] = bool(gaps_only)
+        if note is not None:
+            cur["note"] = note
+        cur["updatedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        tmp = self.hud_state_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cur, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.hud_state_path)
+        return cur
+
+    def latest_plans_mtime(self) -> float:
+        latest = 0.0
+        if os.path.isdir(self.plans_root):
+            for fname in os.listdir(self.plans_root):
+                if fname.endswith(".json"):
+                    try:
+                        mt = os.path.getmtime(os.path.join(self.plans_root, fname))
+                        if mt > latest:
+                            latest = mt
+                    except OSError:
+                        pass
+        return round(latest, 3)
+
+    def plan_path(self, locale: str, module_id: str) -> str:
+        name = "%s__%s.json" % (safe_segment(locale), safe_segment(module_id.replace("/", "__")))
+        return os.path.join(self.plans_root, name)
+
+    def load_plan(self, locale: str, module_id: str) -> Optional[Dict[str, Any]]:
+        p = self.plan_path(locale, module_id)
+        if not os.path.isfile(p):
+            return None
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    def save_plan(self, locale: str, module_id: str, plan: Dict[str, Any]) -> str:
+        p = self.plan_path(locale, module_id)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(plan, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+        return p
+
+    def clear_plan(self, locale: str, module_id: str) -> bool:
+        p = self.plan_path(locale, module_id)
+        if os.path.isfile(p):
+            os.remove(p)
+            return True
+        return False
+
+    def session_dir(self, locale: str, module_id: str) -> str:
+        name = "%s__%s" % (safe_segment(locale), safe_segment(module_id.replace("/", "__")))
+        path = os.path.join(self.sessions_root, name)
+        os.makedirs(os.path.join(path, "raw"), exist_ok=True)
+        os.makedirs(os.path.join(path, "preview"), exist_ok=True)
+        return path
+
+    def meta_path(self, locale: str, module_id: str) -> str:
+        return os.path.join(self.session_dir(locale, module_id), "session.json")
+
+    def load_meta(self, locale: str, module_id: str) -> Dict[str, Any]:
+        p = self.meta_path(locale, module_id)
+        if not os.path.isfile(p):
+            return {"captures": {}, "lastCapturedKey": None}
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                data.setdefault("captures", {})
+                data.setdefault("lastCapturedKey", None)
+                return data
+        except Exception:
+            pass
+        return {"captures": {}, "lastCapturedKey": None}
+
+    def save_meta(self, locale: str, module_id: str, data: Dict[str, Any]) -> None:
+        p = self.meta_path(locale, module_id)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, p)
+
+
+def get_git_status(repo_root: str) -> Dict[str, Any]:
+    """Read current branch and working tree status without mutating the repository."""
+    if not repo_root or not os.path.isdir(repo_root):
+        return {"isGit": False, "branch": "", "dirtyCount": 0, "dirtyFiles": []}
+    try:
+        br = subprocess.run(
+            ["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=3.0,
+        )
+        if br.returncode != 0:
+            return {"isGit": False, "branch": "", "dirtyCount": 0, "dirtyFiles": []}
+        branch = br.stdout.decode("utf-8", errors="replace").strip()
+        st = subprocess.run(
+            ["git", "-C", repo_root, "status", "--porcelain"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=3.0,
+        )
+        lines = [ln for ln in st.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        return {
+            "isGit": True,
+            "branch": branch,
+            "dirtyCount": len(lines),
+            "dirtyFiles": lines[:30],
+        }
+    except Exception:
+        return {"isGit": False, "branch": "", "dirtyCount": 0, "dirtyFiles": []}
+
+
+def checkout_git_branch(repo_root: str, branch: str, create_from: Optional[str] = None) -> Dict[str, Any]:
+    """Safely switch or create a git branch (refuses if working tree has uncommitted edits)."""
+    if not re.match(r"^[A-Za-z0-9._/-]+$", branch) or ".." in branch or branch.startswith("-"):
+        raise ValueError("Invalid branch name: %r" % branch)
+    status = get_git_status(repo_root)
+    if not status["isGit"]:
+        raise RuntimeError("Not a git repository: %s" % repo_root)
+    if status["dirtyCount"] > 0:
+        raise RuntimeError(
+            "Refusing to switch branch while working tree has %d uncommitted changes." % status["dirtyCount"]
+        )
+    if create_from:
+        cmd = ["git", "-C", repo_root, "checkout", "-b", branch, create_from]
+    else:
+        cmd = ["git", "-C", repo_root, "checkout", branch]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10.0)
+    out = (res.stdout + res.stderr).decode("utf-8", errors="replace").strip()
+    if res.returncode != 0:
+        raise RuntimeError(out or "git checkout failed")
+    return {"ok": True, "branch": branch, "output": out}
+
+
+class AppContext:
+    def __init__(self, default_repo: str, sessions_root: str):
+        self.default_repo = os.path.abspath(default_repo) if default_repo else ""
+        self.store = SessionStore(sessions_root)
+        self.allowed_image_roots = [os.path.abspath(sessions_root)]
+        if self.default_repo:
+            self.register_repo(self.default_repo)
+
+    def register_repo(self, repo_root: str) -> str:
+        abs_root = os.path.abspath(os.path.expanduser(repo_root))
+        images_dir = os.path.join(abs_root, "src", "images")
+        if os.path.isdir(images_dir) and images_dir not in self.allowed_image_roots:
+            self.allowed_image_roots.append(images_dir)
+        return abs_root
+
+    def is_allowed_image_path(self, path: str) -> bool:
+        abs_p = os.path.abspath(path)
+        if not abs_p.lower().endswith(".png") or not os.path.isfile(abs_p):
+            return False
+        for root in self.allowed_image_roots:
+            try:
+                if os.path.commonpath([abs_p, root]) == root:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+
+def make_handler(ctx: AppContext):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            # Keep stdout reserved for READY banner; log quietly to stderr
+            sys.stderr.write("[baas-capture-api] " + (fmt % args) + "\n")
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json(self) -> Dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            return json.loads(raw.decode("utf-8"))
+
+        def _query(self) -> Dict[str, str]:
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            return {k: v[0] for k, v in qs.items() if v}
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+            q = self._query()
+
+            try:
+                if route == "/health":
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "service": "baas-capture-backend",
+                            "version": "1.0.0",
+                            "defaultRepo": ctx.default_repo,
+                            "sessionsRoot": ctx.store.sessions_root,
+                        },
+                    )
+                    return
+
+                if route == "/devices":
+                    probe = q.get("probe", "0") in ("1", "true", "yes")
+                    self._send_json(200, adb_manager.list_devices(probe_local=probe))
+                    return
+
+                if route == "/devices/health":
+                    serial = q.get("serial", "")
+                    self._send_json(200, adb_manager.get_device_health(serial))
+                    return
+
+                if route == "/repo/audit":
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    self._send_json(200, baas_scanner.build_repo_audit_summary(repo))
+                    return
+
+                if route == "/repo/modules":
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    locale = q.get("locale", "Global_zh-tw")
+                    self._send_json(
+                        200,
+                        {
+                            "repoRoot": repo,
+                            "locale": locale,
+                            "modules": baas_scanner.list_modules_with_audit(repo, locale),
+                        },
+                    )
+                    return
+
+                if route == "/session/tasks":
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    locale = q.get("locale", "Global_zh-tw")
+                    module_id = q.get("module", "total_assault")
+                    data = baas_scanner.get_module_tasks(repo, locale, module_id)
+                    sess_dir = ctx.store.session_dir(locale, module_id)
+                    sess_meta = ctx.store.load_meta(locale, module_id)
+                    captures = sess_meta.get("captures", {})
+
+                    # Merge optional AI-pushed dynamic capture plan overrides
+                    plan = ctx.store.load_plan(locale, module_id)
+                    plan_items = plan.get("items", {}) if plan else {}
+                    if plan and plan.get("displayName"):
+                        data["displayName"] = str(plan["displayName"])
+
+                    for task in data["tasks"]:
+                        k = task["key"]
+                        ov = plan_items.get(k)
+                        if isinstance(ov, dict):
+                            if "order" in ov:
+                                task["order"] = int(ov["order"])
+                            if "group" in ov and ov["group"]:
+                                task["group"] = str(ov["group"])
+                            if "cost" in ov and ov["cost"] in ("free", "cancel", "daily"):
+                                task["cost"] = str(ov["cost"])
+                            if "title" in ov and ov["title"]:
+                                task["title"] = str(ov["title"])
+                            if "instruction" in ov and ov["instruction"]:
+                                task["instruction"] = str(ov["instruction"])
+                            if "caution" in ov:
+                                task["caution"] = str(ov["caution"])
+                        cap = captures.get(k)
+                        if cap and os.path.isfile(cap.get("rawPath", "")):
+                            task["capture"] = cap
+                        else:
+                            task["capture"] = None
+
+                    if plan_items:
+                        data["tasks"].sort(key=lambda t: (t["order"], t["key"]))
+                        for idx, t in enumerate(data["tasks"], start=1):
+                            t["index"] = idx
+
+                    data["sessionDir"] = sess_dir
+                    data["lastCapturedKey"] = sess_meta.get("lastCapturedKey")
+                    data["planSource"] = plan.get("source") if plan else None
+                    data["planUpdatedAt"] = plan.get("updatedAt") if plan else None
+                    self._send_json(200, data)
+                    return
+
+                if route == "/plan":
+                    locale = q.get("locale", "Global_zh-tw")
+                    module_id = q.get("module", "total_assault")
+                    self._send_json(200, {"plan": ctx.store.load_plan(locale, module_id)})
+                    return
+
+                if route == "/hud/state":
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    ctrl = ctx.store.load_hud_control()
+                    self._send_json(
+                        200,
+                        {
+                            "seq": ctrl.get("seq", 0),
+                            "locale": ctrl.get("locale"),
+                            "module": ctrl.get("module"),
+                            "gapsOnly": ctrl.get("gapsOnly"),
+                            "note": ctrl.get("note"),
+                            "updatedAt": ctrl.get("updatedAt"),
+                            "plansMtime": ctx.store.latest_plans_mtime(),
+                            "git": get_git_status(repo),
+                        },
+                    )
+                    return
+
+                if route == "/repo/git":
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    self._send_json(200, get_git_status(repo))
+                    return
+
+                if route == "/image":
+                    img_path = q.get("path", "")
+                    if not ctx.is_allowed_image_path(img_path):
+                        self._send_json(403, {"error": "Image path not allowed or not found"})
+                        return
+                    with open(img_path, "rb") as f:
+                        blob = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(blob)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(blob)
+                    return
+
+                self._send_json(404, {"error": "Unknown endpoint: " + route})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+            try:
+                body = self._read_json()
+
+                if route == "/devices/connect":
+                    addr = str(body.get("address", ""))
+                    self._send_json(200, adb_manager.connect_device(addr))
+                    return
+
+                if route == "/devices/fix-pointer":
+                    serial = str(body.get("serial", ""))
+                    self._send_json(200, adb_manager.disable_pointer_location(serial))
+                    return
+
+                if route == "/capture":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    serial = str(body.get("serial", ""))
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    key = str(body.get("key", ""))
+                    if not serial:
+                        self._send_json(400, {"error": "请先选择或连接一台 ADB 设备。"})
+                        return
+                    if not key:
+                        self._send_json(400, {"error": "Missing template key."})
+                        return
+
+                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
+                    task = next((t for t in mod_data["tasks"] if t["key"] == key), None)
+                    if task is None:
+                        self._send_json(404, {"error": "Key not found in module: " + key})
+                        return
+
+                    sess_dir = ctx.store.session_dir(locale, module_id)
+                    sess_meta = ctx.store.load_meta(locale, module_id)
+
+                    # Load previous shot for duplicate detection
+                    prev_img = None
+                    prev_key = sess_meta.get("lastCapturedKey")
+                    if prev_key and prev_key != key:
+                        prev_cap = sess_meta.get("captures", {}).get(prev_key)
+                        if prev_cap and os.path.isfile(prev_cap.get("rawPath", "")):
+                            prev_img = cv2.imread(prev_cap["rawPath"], cv2.IMREAD_COLOR)
+
+                    img = adb_manager.capture_lossless_bgr(serial)
+                    raw_path = os.path.join(sess_dir, "raw", safe_segment(key) + ".png")
+                    cv2.imwrite(raw_path, img, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+
+                    box: Tuple[int, int, int, int] = tuple(task["box"])
+                    ref_path = task["reference"]["path"] if task.get("reference") else None
+                    quality = image_ops.evaluate_capture_quality(
+                        img, box, ref_path=ref_path, prev_img=prev_img
+                    )
+                    previews = image_ops.render_preview_artifacts(
+                        img, box, os.path.join(sess_dir, "preview"), safe_segment(key)
+                    )
+
+                    capture_record = {
+                        "key": key,
+                        "capturedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "rawPath": raw_path,
+                        "focusPath": previews["focusPath"],
+                        "thumbPath": previews["thumbPath"],
+                        "loupePath": previews["loupePath"],
+                        "width": int(img.shape[1]),
+                        "height": int(img.shape[0]),
+                        "channels": int(img.shape[2]) if img.ndim == 3 else 1,
+                        "quality": quality,
+                    }
+                    sess_meta["captures"][key] = capture_record
+                    sess_meta["lastCapturedKey"] = key
+                    ctx.store.save_meta(locale, module_id, sess_meta)
+
+                    self._send_json(200, {"ok": True, "capture": capture_record})
+                    return
+
+                if route == "/capture/clear":
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    key = str(body.get("key", ""))
+                    sess_meta = ctx.store.load_meta(locale, module_id)
+                    cap = sess_meta.get("captures", {}).pop(key, None)
+                    if cap:
+                        for path_key in ("rawPath", "focusPath", "thumbPath", "loupePath"):
+                            p = cap.get(path_key)
+                            if p and os.path.isfile(p):
+                                try:
+                                    os.remove(p)
+                                except OSError:
+                                    pass
+                    if sess_meta.get("lastCapturedKey") == key:
+                        sess_meta["lastCapturedKey"] = None
+                    ctx.store.save_meta(locale, module_id, sess_meta)
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if route == "/plan/push":
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    items = body.get("items", {})
+                    if not isinstance(items, dict) or not items:
+                        self._send_json(400, {"error": "items must be a non-empty object keyed by template key"})
+                        return
+                    plan_doc = {
+                        "locale": locale,
+                        "module": module_id,
+                        "displayName": body.get("displayName"),
+                        "source": str(body.get("source", "mcp")),
+                        "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "items": items,
+                    }
+                    saved = ctx.store.save_plan(locale, module_id, plan_doc)
+                    self._send_json(200, {"ok": True, "planPath": saved, "itemCount": len(items)})
+                    return
+
+                if route == "/plan/clear":
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    removed = ctx.store.clear_plan(locale, module_id)
+                    self._send_json(200, {"ok": True, "removed": removed})
+                    return
+
+                if route == "/hud/command":
+                    ctrl = ctx.store.push_hud_control(
+                        locale=body.get("locale"),
+                        module=body.get("module"),
+                        gaps_only=body.get("gapsOnly"),
+                        note=body.get("note"),
+                    )
+                    self._send_json(200, {"ok": True, "control": ctrl})
+                    return
+
+                if route == "/repo/git/checkout":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    branch = str(body.get("branch", "")).strip()
+                    create_from = body.get("createFrom")
+                    res = checkout_git_branch(repo, branch, create_from=str(create_from) if create_from else None)
+                    self._send_json(200, res)
+                    return
+
+                if route == "/crop/suggest":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    key = str(body.get("key", ""))
+                    margin = int(body.get("margin", 2))
+                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
+                    task = next((t for t in mod_data["tasks"] if t["key"] == key), None)
+                    if task is None:
+                        self._send_json(404, {"error": "Key not found in module: " + key})
+                        return
+                    sess_meta = ctx.store.load_meta(locale, module_id)
+                    cap = sess_meta.get("captures", {}).get(key)
+                    if not cap or not os.path.isfile(cap.get("rawPath", "")):
+                        self._send_json(404, {"error": "No captured raw frame for key: " + key})
+                        return
+                    suggestion = image_ops.suggest_tight_box(
+                        raw_path=cap["rawPath"],
+                        seed_box=tuple(task["box"]),
+                        margin=margin,
+                    )
+                    self._send_json(200, {"ok": True, "suggestion": suggestion})
+                    return
+
+                if route == "/crop/apply":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    key = str(body.get("key", ""))
+                    box_list = body.get("box")
+                    if not isinstance(box_list, list) or len(box_list) != 4:
+                        self._send_json(400, {"error": "box must be [x1, y1, x2, y2]"})
+                        return
+                    box = (int(box_list[0]), int(box_list[1]), int(box_list[2]), int(box_list[3]))
+                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
+                    sess_meta = ctx.store.load_meta(locale, module_id)
+                    cap = sess_meta.get("captures", {}).get(key)
+                    if not cap or not os.path.isfile(cap.get("rawPath", "")):
+                        self._send_json(404, {"error": "No captured raw frame for key: " + key})
+                        return
+
+                    res = image_ops.apply_crop_to_repo(
+                        raw_path=cap["rawPath"],
+                        tpl_dir=mod_data["templateDir"],
+                        xy_range_file=mod_data["xyRangeFile"],
+                        key=key,
+                        box=box,
+                    )
+                    self._send_json(200, {"ok": True, "result": res})
+                    return
+
+                if route == "/verify":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    sess_dir = ctx.store.session_dir(locale, module_id)
+                    raw_dir = os.path.join(sess_dir, "raw")
+                    report = image_ops.verify_module_with_baas(
+                        repo_root=repo, locale=locale, module_id=module_id, raw_dir=raw_dir
+                    )
+                    self._send_json(200, report)
+                    return
+
+                self._send_json(404, {"error": "Unknown endpoint: " + route})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description="BAAS Capture shared HTTP backend")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=0, help="0 chooses a free localhost port")
+    parser.add_argument("--repo", default="")
+    parser.add_argument("--sessions-dir", default=default_sessions_root())
+    args = parser.parse_args()
+
+    ctx = AppContext(default_repo=args.repo, sessions_root=args.sessions_dir)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(ctx))
+    actual_port = server.server_address[1]
+    print("READY http://%s:%d" % (args.host, actual_port), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

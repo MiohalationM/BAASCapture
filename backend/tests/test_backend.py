@@ -1,0 +1,196 @@
+"""Unit tests for the shared BAAS Capture Python backend."""
+
+import os
+import sys
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+import adb_manager  # noqa: E402
+import baas_scanner  # noqa: E402
+import image_ops  # noqa: E402
+import mcp_server  # noqa: E402
+import server  # noqa: E402
+
+
+class BackendTests(unittest.TestCase):
+    def test_parse_wm_size_override_and_physical(self):
+        self.assertEqual(adb_manager.parse_wm_size("Physical size: 720x1280\n"), (720, 1280))
+        self.assertEqual(
+            adb_manager.parse_wm_size("Physical size: 1080x2400\nOverride size: 720x1280\n"),
+            (720, 1280),
+        )
+        self.assertIsNone(adb_manager.parse_wm_size("unexpected output"))
+
+    def test_parse_adb_devices(self):
+        raw = (
+            "List of devices attached\n"
+            "127.0.0.1:16384        device product:dm3q model:SM_S9180 device:dm3q transport_id:1\n"
+            "R5CT123456A            device usb:1-1 model:Pixel_8 transport_id:2\n"
+        )
+        parsed = adb_manager._parse_adb_devices(raw)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["serial"], "127.0.0.1:16384")
+        self.assertEqual(parsed[0]["transport"], "tcp")
+        self.assertEqual(parsed[0]["model"], "SM S9180")
+        self.assertEqual(parsed[1]["transport"], "usb")
+
+    def test_quality_checks_detect_resolution_dark_and_duplicate(self):
+        # Wrong resolution
+        portrait = np.full((1280, 720, 3), 200, dtype=np.uint8)
+        q_bad = image_ops.evaluate_capture_quality(portrait, (100, 10, 300, 40))
+        self.assertEqual(q_bad["status"], "error")
+        self.assertEqual(q_bad["warnings"][0]["code"], "wrong_resolution")
+
+        # Good high-contrast landscape frame
+        good = np.full((720, 1280, 3), 220, dtype=np.uint8)
+        cv2.putText(good, "Total Assault ?", (110, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (30, 30, 30), 2)
+        q_ok = image_ops.evaluate_capture_quality(good, (107, 9, 320, 36))
+        self.assertEqual(q_ok["status"], "ok")
+
+        # Duplicate detection
+        q_dup = image_ops.evaluate_capture_quality(good, (107, 9, 320, 36), prev_img=good.copy())
+        self.assertEqual(q_dup["status"], "warning")
+        self.assertTrue(any(w["code"] == "duplicate_frame" for w in q_dup["warnings"]))
+
+        # Dark fade transition
+        dark = np.full((720, 1280, 3), 15, dtype=np.uint8)
+        q_dark = image_ops.evaluate_capture_quality(dark, (107, 9, 320, 36))
+        self.assertEqual(q_dark["status"], "warning")
+        self.assertTrue(any(w["code"] == "too_dark" for w in q_dark["warnings"]))
+
+    def test_scanner_audit_and_xy_update_in_temp_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            xy_dir = os.path.join(tmp, "src", "images", "Global_zh-tw", "x_y_range")
+            tpl_dir = os.path.join(tmp, "src", "images", "Global_zh-tw", "total_assault")
+            os.makedirs(xy_dir)
+            os.makedirs(tpl_dir)
+            py_path = os.path.join(xy_dir, "total_assault.py")
+            with open(py_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(
+                    'prefix = "total_assault"\n'
+                    'path = "total_assault"\n'
+                    "x_y_range = {\n"
+                    "    'menu': (107, 9, 307, 36),\n"
+                    "    'total-assault-result': (400, 109, 500, 145),\n"
+                    "}\n"
+                )
+            # Create one wrong-name underscore file and leave menu missing
+            bad_png = np.zeros((36, 100, 3), dtype=np.uint8)
+            cv2.imwrite(os.path.join(tpl_dir, "total_assault_result.png"), bad_png)
+
+            mods = baas_scanner.list_modules_with_audit(tmp, "Global_zh-tw")
+            self.assertEqual(len(mods), 1)
+            self.assertEqual(mods[0]["missing"], 1)
+            self.assertEqual(mods[0]["underscore"], 1)
+
+            # Update box safely and verify LF preserved
+            baas_scanner.update_xy_range_box(py_path, "menu", (107, 9, 280, 36))
+            parsed = baas_scanner.parse_xy_range_file(py_path)
+            self.assertEqual(parsed["x_y_range"]["menu"], (107, 9, 280, 36))
+
+    def test_image_path_allowlist_blocks_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = server.AppContext(default_repo="", sessions_root=tmp)
+            valid = os.path.join(tmp, "ok.png")
+            cv2.imwrite(valid, np.zeros((10, 10, 3), dtype=np.uint8))
+            self.assertTrue(ctx.is_allowed_image_path(valid))
+            self.assertFalse(ctx.is_allowed_image_path("/etc/passwd"))
+            self.assertFalse(ctx.is_allowed_image_path(os.path.join(tmp, "..", "nope.png")))
+
+    def test_suggest_tight_box_catches_shifted_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Uniform light header background with dark text shifted 18px above seed box
+            img = np.full((720, 1280, 3), 245, dtype=np.uint8)
+            cv2.rectangle(img, (560, 126), (720, 152), (40, 50, 70), -1)
+            raw_path = os.path.join(tmp, "room-info.png")
+            cv2.imwrite(raw_path, img)
+
+            res = image_ops.suggest_tight_box(raw_path, (529, 147, 793, 180), margin=2)
+            self.assertTrue(res["changed"])
+            x1, y1, x2, y2 = res["box"]
+            self.assertAlmostEqual(x1, 558, delta=2)
+            self.assertAlmostEqual(y1, 124, delta=2)
+            self.assertAlmostEqual(x2, 722, delta=2)
+            self.assertAlmostEqual(y2, 154, delta=2)
+
+    def test_mcp_dispatcher_tools_and_plan_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sess_root = os.path.join(tmp, "sessions")
+            disp = mcp_server.MCPDispatcher(default_repo="", sessions_root=sess_root)
+
+            init_resp = disp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+            self.assertEqual(init_resp["result"]["serverInfo"]["name"], "baas-capture-mcp")
+
+            list_resp = disp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+            self.assertIn("baas_push_capture_plan", tool_names)
+            self.assertIn("baas_suggest_crop", tool_names)
+
+            push_resp = disp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "baas_push_capture_plan",
+                        "arguments": {
+                            "locale": "Global_ko-kr",
+                            "module": "total_assault",
+                            "items": {
+                                "menu": {
+                                    "order": 1,
+                                    "group": "AI Plan",
+                                    "cost": "free",
+                                    "title": "韩文总力战主界面",
+                                    "instruction": "进入韩文总力战大厅拍摄",
+                                }
+                            },
+                        },
+                    },
+                }
+            )
+            self.assertFalse(push_resp["result"].get("isError", False))
+            loaded = disp.store.load_plan("Global_ko-kr", "total_assault")
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded["items"]["menu"]["title"], "韩文总力战主界面")
+
+            sw_resp = disp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "baas_switch_hud",
+                        "arguments": {"locale": "Global_ko-kr", "module": "total_assault", "note": "切到韩文"},
+                    },
+                }
+            )
+            self.assertFalse(sw_resp["result"].get("isError", False))
+            ctrl = disp.store.load_hud_control()
+            self.assertEqual(ctrl["seq"], 1)
+            self.assertEqual(ctrl["locale"], "Global_ko-kr")
+
+    def test_verify_module_with_baas_real_repo_no_logger_crash(self):
+        repo = os.environ.get(
+            "BAAS_TEST_REPO",
+            os.path.expanduser("~/Projects/BAAlis/blue_archive_auto_script"),
+        )
+        if not os.path.isdir(repo):
+            self.skipTest("BAAS repo not present")
+        report = image_ops.verify_module_with_baas(repo, "Global_en-us", "total_assault", raw_dir=None)
+        self.assertIn("rows", report)
+        self.assertEqual(len(report["rows"]), 13)
+        # Global_en-us currently has 12 valid PNGs + 1 underscore-named total_assault_result.png
+        loaded_count = sum(1 for r in report["rows"] if r["loaded"])
+        self.assertGreaterEqual(loaded_count, 12)
+
+
+if __name__ == "__main__":
+    unittest.main()

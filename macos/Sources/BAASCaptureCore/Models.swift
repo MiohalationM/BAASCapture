@@ -1,0 +1,315 @@
+import Foundation
+
+public struct BackendHealthResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let service: String
+    public let version: String
+    public let defaultRepo: String
+    public let sessionsRoot: String
+}
+
+public struct ADBDevice: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public let serial: String
+    public let state: String
+    public let model: String
+    public let transport: String
+    public let label: String
+
+    public var id: String { serial }
+    public var isReady: Bool { state == "device" }
+}
+
+public struct DeviceListResponse: Codable, Sendable, Equatable {
+    public let adbPath: String
+    public let adbAvailable: Bool
+    public let devices: [ADBDevice]
+    public let probed: [String]
+    public let error: String?
+}
+
+public struct SimpleActionResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let message: String?
+}
+
+public struct DeviceHealth: Codable, Sendable, Equatable {
+    public let connected: Bool
+    public let serial: String
+    public let resolutionOk: Bool
+    public let width: Int
+    public let height: Int
+    public let wmSizeRaw: String
+    public let pointerLocationOff: Bool
+    public let pointerLocationRaw: String
+    public let focus: String
+    public let error: String?
+
+    public static let disconnected = DeviceHealth(
+        connected: false,
+        serial: "",
+        resolutionOk: false,
+        width: 0,
+        height: 0,
+        wmSizeRaw: "",
+        pointerLocationOff: false,
+        pointerLocationRaw: "",
+        focus: "",
+        error: "未连接设备"
+    )
+}
+
+public struct LocaleAuditCounts: Codable, Sendable, Equatable {
+    public let modules: Int
+    public let missing: Int
+    public let mismatched: Int
+    public let underscore: Int
+}
+
+public struct AuditHotspot: Codable, Sendable, Equatable, Identifiable {
+    public let locale: String
+    public let module: String
+    public let displayName: String
+    public let priority: String
+    public let missing: Int
+    public let mismatched: Int
+    public let underscore: Int
+    public let total: Int
+
+    public var id: String { "\(locale)/\(module)" }
+    public var gapCount: Int { missing + mismatched + underscore }
+}
+
+public struct RepoAuditSummary: Codable, Sendable, Equatable {
+    public let repoRoot: String
+    public let valid: Bool
+    public let locales: [String]
+    public let perLocale: [String: LocaleAuditCounts]
+    public let hotspots: [AuditHotspot]
+}
+
+public struct ModuleSummary: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let displayName: String
+    public let priority: String
+    public let prefix: String
+    public let imageRelPath: String
+    public let total: Int
+    public let missing: Int
+    public let mismatched: Int
+    public let underscore: Int
+    public let gapCount: Int
+}
+
+public struct ModuleListResponse: Codable, Sendable, Equatable {
+    public let repoRoot: String
+    public let locale: String
+    public let modules: [ModuleSummary]
+}
+
+public struct TemplateAuditInfo: Codable, Sendable, Equatable {
+    public let exists: Bool
+    public let path: String
+    public let actualPath: String?
+    public let expectedSize: [Int]
+    public let actualSize: [Int]
+    public let channels: Int
+    public let issues: [String]
+
+    public var hasGap: Bool { !issues.isEmpty }
+}
+
+public struct ReferenceTemplateInfo: Codable, Sendable, Equatable {
+    public let locale: String
+    public let path: String
+    public let box: [Int]
+}
+
+public struct QualityWarning: Codable, Sendable, Equatable, Identifiable {
+    public let code: String
+    public let severity: String
+    public let message: String
+
+    public var id: String { code }
+}
+
+public struct QualityReport: Codable, Sendable, Equatable {
+    public let status: String
+    public let roiMeanLuma: Double
+    public let roiContrast: Double?
+    public let duplicateScore: Double
+    public let warnings: [QualityWarning]
+
+    public var isWarning: Bool { status == "warning" }
+    public var isError: Bool { status == "error" }
+}
+
+public struct CaptureRecord: Codable, Sendable, Equatable {
+    public let key: String
+    public let capturedAt: String
+    public let rawPath: String
+    public let focusPath: String
+    public let thumbPath: String
+    public let loupePath: String
+    public let width: Int
+    public let height: Int
+    public let channels: Int
+    public let quality: QualityReport
+}
+
+public enum CostTier: String, Codable, Sendable, Equatable {
+    case free
+    case cancel
+    case daily
+
+    public var badgeTitle: String {
+        switch self {
+        case .free: return "零消耗"
+        case .cancel: return "拍完点取消"
+        case .daily: return "日常顺手"
+        }
+    }
+}
+
+public struct CaptureTaskItem: Codable, Sendable, Equatable, Identifiable {
+    public let index: Int
+    public let key: String
+    public let order: Int
+    public let group: String
+    public let cost: CostTier
+    public let title: String
+    public let instruction: String
+    public let caution: String
+    public let box: [Int]
+    public let audit: TemplateAuditInfo
+    public let reference: ReferenceTemplateInfo?
+    public var capture: CaptureRecord?
+
+    public var id: String { key }
+    public var isCaptured: Bool { capture != nil }
+
+    public var boxLabel: String {
+        guard box.count == 4 else { return "" }
+        return "(\(box[0]), \(box[1]), \(box[2]), \(box[3]))"
+    }
+
+    public init(
+        index: Int,
+        key: String,
+        order: Int,
+        group: String,
+        cost: CostTier,
+        title: String,
+        instruction: String,
+        caution: String,
+        box: [Int],
+        audit: TemplateAuditInfo,
+        reference: ReferenceTemplateInfo?,
+        capture: CaptureRecord?
+    ) {
+        self.index = index
+        self.key = key
+        self.order = order
+        self.group = group
+        self.cost = cost
+        self.title = title
+        self.instruction = instruction
+        self.caution = caution
+        self.box = box
+        self.audit = audit
+        self.reference = reference
+        self.capture = capture
+    }
+}
+
+public enum AppearanceMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+}
+
+public enum SurfaceMaterial: String, CaseIterable, Codable, Sendable, Identifiable {
+    case solid
+    case vibrancy
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .solid: return "实色（最清晰）"
+        case .vibrancy: return "原生毛玻璃"
+        }
+    }
+}
+
+public struct SessionTasksResponse: Codable, Sendable, Equatable {
+    public let locale: String
+    public let module: String
+    public let displayName: String
+    public let priority: String
+    public let prefix: String
+    public let imageRelPath: String
+    public let xyRangeFile: String
+    public let templateDir: String
+    public let sessionDir: String
+    public let lastCapturedKey: String?
+    public let planSource: String?
+    public let planUpdatedAt: String?
+    public let tasks: [CaptureTaskItem]
+}
+
+public struct CaptureActionResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let capture: CaptureRecord
+}
+
+public struct VerifyRow: Codable, Sendable, Equatable, Identifiable {
+    public let key: String
+    public let box: [Int]
+    public let exists: Bool
+    public let dimOk: Bool
+    public let loaded: Bool
+    public let posScore: Double?
+    public let posMatch: Bool?
+    public let maxNegKey: String?
+    public let maxNegScore: Double?
+    public let negFalsePositives: [String]
+    public let ok: Bool
+
+    public var id: String { key }
+}
+
+public struct GitStatusInfo: Codable, Sendable, Equatable {
+    public let isGit: Bool
+    public let branch: String
+    public let dirtyCount: Int
+    public let dirtyFiles: [String]
+}
+
+public struct HUDStateResponse: Codable, Sendable, Equatable {
+    public let seq: Int
+    public let locale: String?
+    public let module: String?
+    public let gapsOnly: Bool?
+    public let note: String?
+    public let updatedAt: String?
+    public let plansMtime: Double
+    public let git: GitStatusInfo
+}
+
+public struct VerifyReport: Codable, Sendable, Equatable {
+    public let passed: Bool
+    public let errorCount: Int
+    public let errors: [String]
+    public let rows: [VerifyRow]
+    public let markdownReport: String
+}

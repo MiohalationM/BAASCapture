@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+MACOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ROOT_DIR="$(cd "$MACOS_DIR/.." && pwd)"
+
+APP_NAME="BAAS Capture"
+EXEC_NAME="BAASCapture"
+BUNDLE_ID="io.github.miohalationm.baascapture"
+VERSION="${VERSION:-0.3.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-3}"
+
+echo "==> Running Swift unit tests..."
+(cd "$MACOS_DIR" && swift test)
+
+echo "==> Building Release binary..."
+(cd "$MACOS_DIR" && swift build -c release)
+BIN_PATH="$MACOS_DIR/.build/release/$EXEC_NAME"
+
+DIST_DIR="$ROOT_DIR/dist"
+APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/backend"
+
+cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
+
+if [ -f "$MACOS_DIR/Resources/AppIcon.icns" ]; then
+  cp "$MACOS_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
+
+# Copy shared cross-platform Python backend & stdio MCP server
+for f in server.py mcp_server.py adb_manager.py baas_scanner.py image_ops.py guides.json; do
+  cp "$ROOT_DIR/backend/$f" "$APP_BUNDLE/Contents/Resources/backend/$f"
+done
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>$APP_NAME</string>
+  <key>CFBundleExecutable</key>
+  <string>$EXEC_NAME</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>$BUNDLE_ID</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>$APP_NAME</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>$VERSION</string>
+  <key>CFBundleVersion</key>
+  <string>$BUILD_NUMBER</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright © 2026 MiohalationM</string>
+</dict>
+</plist>
+EOF
+
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+
+echo "==> Ad-hoc signing app bundle..."
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+
+echo "==> Built: $APP_BUNDLE"

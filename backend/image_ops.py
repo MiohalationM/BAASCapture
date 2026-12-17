@@ -1,0 +1,474 @@
+"""Lossless preview rendering, capture quality inspection, and real BAAS compare_image verification."""
+
+import os
+import sys
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+
+def evaluate_capture_quality(
+    img: np.ndarray,
+    box: Tuple[int, int, int, int],
+    ref_path: Optional[str] = None,
+    prev_img: Optional[np.ndarray] = None,
+) -> Dict[str, object]:
+    """Run fast deterministic quality checks on a freshly captured 1280x720 BGR frame."""
+    warnings: List[Dict[str, str]] = []
+    h, w = img.shape[:2]
+    channels = img.shape[2] if img.ndim == 3 else 1
+
+    if (h, w) != (720, 1280):
+        warnings.append(
+            {
+                "code": "wrong_resolution",
+                "severity": "error",
+                "message": "截屏分辨率为 %dx%d，必须处于横屏 1280×720 游戏画面。" % (w, h),
+            }
+        )
+        return {
+            "status": "error",
+            "roiMeanLuma": 0.0,
+            "duplicateScore": 0.0,
+            "warnings": warnings,
+        }
+
+    x1, y1, x2, y2 = box
+    x1 = max(0, min(w - 1, x1))
+    y1 = max(0, min(h - 1, y1))
+    x2 = max(x1 + 1, min(w, x2))
+    y2 = max(y1 + 1, min(h, y2))
+    roi = img[y1:y2, x1:x2]
+    roi_gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+    roi_luma = float(np.mean(roi_gray))
+    roi_std = float(np.std(roi_gray))
+
+    # 1. Near-black / fade transition check
+    if roi_luma < 38.0:
+        warnings.append(
+            {
+                "code": "too_dark",
+                "severity": "warning",
+                "message": "目标区域偏暗（亮度 %.0f），疑似抓到过渡黑幕，建议重拍。" % roi_luma,
+            }
+        )
+    elif roi_std < 6.0:
+        warnings.append(
+            {
+                "code": "low_contrast",
+                "severity": "warning",
+                "message": "目标区域几乎纯色无文字特征（方差 %.1f），请核对是否拍错界面。" % roi_std,
+            }
+        )
+
+    # 2. Compare brightness against reference locale template (detects semi-transparent modal dimming!)
+    if ref_path and os.path.isfile(ref_path):
+        ref_im = cv2.imread(ref_path, cv2.IMREAD_COLOR)
+        if ref_im is not None and ref_im.size > 0:
+            ref_luma = float(np.mean(cv2.cvtColor(ref_im, cv2.COLOR_BGR2GRAY)))
+            if ref_luma > 90.0 and roi_luma < ref_luma * 0.62:
+                warnings.append(
+                    {
+                        "code": "dim_overlay",
+                        "severity": "warning",
+                        "message": "目标区明显暗于参考模板（%.0f vs %.0f），可能存在弹窗暗幕遮罩。"
+                        % (roi_luma, ref_luma),
+                    }
+                )
+
+    # 3. Duplicate frame detection vs previous shot in this session
+    dup_score = 0.0
+    if prev_img is not None and prev_img.shape == img.shape:
+        small_cur = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
+        small_prev = cv2.resize(prev_img, (160, 90), interpolation=cv2.INTER_AREA)
+        mad = float(np.mean(np.abs(small_cur.astype(np.float32) - small_prev.astype(np.float32))))
+        dup_score = max(0.0, 1.0 - mad / 255.0)
+        if mad < 1.2:
+            warnings.append(
+                {
+                    "code": "duplicate_frame",
+                    "severity": "warning",
+                    "message": "与上一张截图几乎完全一致，可能忘了切换界面或误触连拍。",
+                }
+            )
+
+    status = "ok"
+    if any(w_item["severity"] == "error" for w_item in warnings):
+        status = "error"
+    elif warnings:
+        status = "warning"
+
+    return {
+        "status": status,
+        "roiMeanLuma": round(roi_luma, 1),
+        "roiContrast": round(roi_std, 1),
+        "duplicateScore": round(dup_score, 4),
+        "warnings": warnings,
+    }
+
+
+def render_preview_artifacts(
+    img: np.ndarray,
+    box: Tuple[int, int, int, int],
+    preview_dir: str,
+    key: str,
+) -> Dict[str, str]:
+    """Generate 3 crisp preview assets: 1:1 local focus crop, annotated full thumbnail, and loupe view."""
+    os.makedirs(preview_dir, exist_ok=True)
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = box
+    x1 = max(0, min(w - 1, x1))
+    y1 = max(0, min(h - 1, y1))
+    x2 = max(x1 + 1, min(w, x2))
+    y2 = max(y1 + 1, min(h, y2))
+
+    # 1. Focus crop: 1:1 original pixels around target box (+24px context) with crisp cyan frame
+    pad_x, pad_y = 28, 18
+    fx1 = max(0, x1 - pad_x)
+    fy1 = max(0, y1 - pad_y)
+    fx2 = min(w, x2 + pad_x)
+    fy2 = min(h, y2 + pad_y)
+    focus = img[fy1:fy2, fx1:fx2].copy()
+    cv2.rectangle(focus, (x1 - fx1, y1 - fy1), (x2 - fx1 - 1, y2 - fy1 - 1), (250, 185, 18), 1)
+    focus_path = os.path.join(preview_dir, key + "_focus.png")
+    cv2.imwrite(focus_path, focus, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+    # 2. Full thumbnail (320x180 for Retina 160x90 display) with bright green target box
+    annotated = img.copy()
+    cv2.rectangle(annotated, (x1, y1), (x2, y2), (94, 214, 52), 4)
+    thumb = cv2.resize(annotated, (320, 180), interpolation=cv2.INTER_AREA)
+    thumb_path = os.path.join(preview_dir, key + "_thumb.png")
+    cv2.imwrite(thumb_path, thumb, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+
+    # 3. Loupe image (full 1280x720 with thin green guide + coordinates for on-demand 640x360 @2x inspection)
+    loupe = img.copy()
+    cv2.rectangle(loupe, (x1, y1), (x2, y2), (94, 214, 52), 2)
+    label = "%s (%d, %d, %d, %d)" % (key, x1, y1, x2, y2)
+    label_y = y1 - 8 if y1 > 28 else min(h - 10, y2 + 22)
+    cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (94, 214, 52), 1, cv2.LINE_AA)
+    loupe_path = os.path.join(preview_dir, key + "_loupe.png")
+    cv2.imwrite(loupe_path, loupe, [cv2.IMWRITE_PNG_COMPRESSION, 4])
+
+    return {
+        "focusPath": focus_path,
+        "thumbPath": thumb_path,
+        "loupePath": loupe_path,
+    }
+
+
+def suggest_tight_box(
+    raw_path: str,
+    seed_box: Tuple[int, int, int, int],
+    margin: int = 2,
+    search_pad_x: int = 24,
+    search_pad_y: int = 28,
+) -> Dict[str, object]:
+    """Compute a pixel-tight (x1, y1, x2, y2) crop box around text/icon foreground near seed_box."""
+    img = cv2.imread(raw_path, cv2.IMREAD_COLOR)
+    if img is None or img.shape != (720, 1280, 3):
+        raise ValueError("Raw image must be (720, 1280, 3)")
+
+    h, w = img.shape[:2]
+    sx1, sy1, sx2, sy2 = seed_box
+    rx1 = max(0, sx1 - search_pad_x)
+    ry1 = max(0, sy1 - search_pad_y)
+    rx2 = min(w, sx2 + search_pad_x)
+    ry2 = min(h, sy2 + search_pad_y)
+
+    # Estimate uniform background color from the border pixels of the seed box
+    seed_roi = img[max(0, sy1):min(h, sy2), max(0, sx1):min(w, sx2)]
+    if seed_roi.size == 0:
+        return {"box": list(seed_box), "changed": False, "confidence": 0.0}
+
+    border_pixels = np.concatenate(
+        [seed_roi[0, :], seed_roi[-1, :], seed_roi[:, 0], seed_roi[:, -1]], axis=0
+    )
+    bg_bgr = np.median(border_pixels, axis=0).astype(np.float32)
+
+    region = img[ry1:ry2, rx1:rx2].astype(np.float32)
+    diff = np.max(np.abs(region - bg_bgr[None, None, :]), axis=2)
+
+    # Foreground mask: pixels distinct from uniform panel/button background
+    fg = (diff > 32.0).astype(np.uint8)
+    # Remove single-pixel speckles
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+
+    # Keep only connected components that intersect or sit close to the seed box
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    seed_rel_x1 = sx1 - rx1
+    seed_rel_y1 = sy1 - ry1
+    seed_rel_x2 = sx2 - rx1
+    seed_rel_y2 = sy2 - ry1
+
+    kept_boxes = []
+    rh, rw = fg.shape
+    for lbl in range(1, num_labels):
+        cx, cy, cw, ch, area = stats[lbl]
+        if area < 6:
+            continue
+        # Skip full-width structural frame lines that span the entire search window
+        if cw >= rw - 4 or ch >= rh - 4:
+            continue
+        # Must sit near the seed box (allowing vertical shift up to search_pad_y)
+        cx2 = cx + cw
+        cy2 = cy + ch
+        if cx2 < seed_rel_x1 - 12 or cx > seed_rel_x2 + 12:
+            continue
+        if cy2 < 2 or cy > rh - 2:
+            continue
+        kept_boxes.append((cx, cy, cx2, cy2))
+
+    if not kept_boxes:
+        return {"box": list(seed_box), "changed": False, "confidence": 0.0}
+
+    min_x = min(b[0] for b in kept_boxes)
+    min_y = min(b[1] for b in kept_boxes)
+    max_x = max(b[2] for b in kept_boxes)
+    max_y = max(b[3] for b in kept_boxes)
+
+    nx1 = max(0, rx1 + min_x - margin)
+    ny1 = max(0, ry1 + min_y - margin)
+    nx2 = min(w, rx1 + max_x + margin)
+    ny2 = min(h, ry1 + max_y + margin)
+
+    if nx2 <= nx1 + 4 or ny2 <= ny1 + 4:
+        return {"box": list(seed_box), "changed": False, "confidence": 0.0}
+
+    return {
+        "box": [int(nx1), int(ny1), int(nx2), int(ny2)],
+        "size": [int(nx2 - nx1), int(ny2 - ny1)],
+        "seedBox": list(seed_box),
+        "changed": [int(nx1), int(ny1), int(nx2), int(ny2)] != list(seed_box),
+        "componentCount": len(kept_boxes),
+    }
+
+
+def apply_crop_to_repo(
+    raw_path: str,
+    tpl_dir: str,
+    xy_range_file: str,
+    key: str,
+    box: Tuple[int, int, int, int],
+) -> Dict[str, object]:
+    """Crop lossless 3-channel BGR PNG from raw frame into BAAS repo and sync x_y_range."""
+    from baas_scanner import update_xy_range_box
+
+    if "_" in key:
+        raise ValueError("Template key must not contain underscores (AGENTS.md 5.4): %s" % key)
+    img = cv2.imread(raw_path, cv2.IMREAD_UNCHANGED)
+    if img is None or img.shape != (720, 1280, 3):
+        raise ValueError("Raw capture must be (720, 1280, 3), got %s" % (None if img is None else img.shape))
+
+    x1, y1, x2, y2 = box
+    if not (0 <= x1 < x2 <= 1280 and 0 <= y1 < y2 <= 720):
+        raise ValueError("Invalid crop box: %s" % (box,))
+
+    crop = img[y1:y2, x1:x2]
+    os.makedirs(tpl_dir, exist_ok=True)
+    out_path = os.path.join(tpl_dir, key + ".png")
+    cv2.imwrite(out_path, crop, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+    update_xy_range_box(xy_range_file, key, (x1, y1, x2, y2))
+
+    return {
+        "key": key,
+        "templatePath": out_path,
+        "box": [x1, y1, x2, y2],
+        "size": [int(crop.shape[1]), int(crop.shape[0])],
+    }
+
+
+def verify_module_with_baas(
+    repo_root: str,
+    locale: str,
+    module_id: str,
+    raw_dir: Optional[str] = None,
+) -> Dict[str, object]:
+    """Run real BAAS core.position + core.image.compare_image positive/negative checks."""
+    import importlib
+    from baas_scanner import get_module_tasks
+
+    meta = get_module_tasks(repo_root, locale, module_id)
+    tpl_dir = meta["templateDir"]
+    prefix = meta["prefix"]
+
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+    from core import image as baas_image
+    from core import position as baas_position
+
+    class _SilentLogger:
+        def __init__(self):
+            self.last_error = ""
+
+        def info(self, *_a, **_kw):
+            pass
+
+        def warning(self, *_a, **_kw):
+            pass
+
+        def error(self, msg="", *_a, **_kw):
+            self.last_error = str(msg)
+
+        def debug(self, *_a, **_kw):
+            pass
+
+        def kv(self, *_a, **_kw):
+            pass
+
+    class _DummyThread:
+        def __init__(self, ident: str):
+            self.identifier = ident
+            self.ratio = 1.0
+            self.latest_img_array = None
+            self.current_game_activity = None
+            self.dailyGameActivity = None
+            self.logger = _SilentLogger()
+
+    dummy = _DummyThread(locale)
+
+    # Clear cached x_y_range modules and BAAS image tables so edits are loaded fresh
+    mod_prefix = "src.images.%s.x_y_range" % locale
+    for mod_name in list(sys.modules.keys()):
+        if mod_name == mod_prefix or mod_name.startswith(mod_prefix + "."):
+            sys.modules.pop(mod_name, None)
+    importlib.invalidate_caches()
+    baas_position.initialized_image[locale] = False
+    baas_position.image_dic.pop(locale, None)
+    baas_position.image_x_y_range.pop(locale, None)
+
+    prev_cwd = os.getcwd()
+    try:
+        os.chdir(repo_root)
+        ok_init = baas_position.init_image_data(dummy)
+        if not ok_init:
+            raise RuntimeError(
+                "BAAS init_image_data failed for %s: %s" % (locale, dummy.logger.last_error or "unknown")
+            )
+    finally:
+        os.chdir(prev_cwd)
+
+    raw_frames: Dict[str, np.ndarray] = {}
+    if raw_dir and os.path.isdir(raw_dir):
+        for fname in sorted(os.listdir(raw_dir)):
+            if fname.endswith(".png"):
+                im = cv2.imread(os.path.join(raw_dir, fname), cv2.IMREAD_COLOR)
+                if im is not None and im.shape == (720, 1280, 3):
+                    raw_frames[fname[:-4]] = im
+
+    rows: List[Dict[str, object]] = []
+    errors: List[str] = []
+
+    for t in meta["tasks"]:
+        key = t["key"]
+        box = tuple(t["box"])
+        full_name = prefix + "_" + key
+        tpl_path = os.path.join(tpl_dir, key + ".png")
+
+        row: Dict[str, object] = {
+            "key": key,
+            "box": list(box),
+            "exists": os.path.isfile(tpl_path),
+            "dimOk": False,
+            "loaded": full_name in baas_position.image_dic.get(locale, {}),
+            "posScore": None,
+            "posMatch": None,
+            "maxNegKey": None,
+            "maxNegScore": None,
+            "negFalsePositives": [],
+            "ok": False,
+        }
+
+        if not row["exists"]:
+            errors.append("Missing PNG: %s" % key)
+            rows.append(row)
+            continue
+
+        im = cv2.imread(tpl_path, cv2.IMREAD_UNCHANGED)
+        exp_w, exp_h = box[2] - box[0], box[3] - box[1]
+        if im is not None and im.ndim == 3 and im.shape[2] == 3 and (im.shape[1], im.shape[0]) == (exp_w, exp_h):
+            row["dimOk"] = True
+        else:
+            errors.append("Dimension/channel mismatch for %s" % key)
+
+        if not row["loaded"]:
+            errors.append("init_image_data did not load %s" % full_name)
+            rows.append(row)
+            continue
+
+        tpl = baas_position.image_dic[locale][full_name]
+        area = baas_position.get_area(locale, full_name)
+
+        if key in raw_frames:
+            dummy.latest_img_array = raw_frames[key]
+            ss_img = baas_image.screenshot_cut(dummy, area)
+            sim = float(cv2.matchTemplate(ss_img, tpl, cv2.TM_CCOEFF_NORMED)[0][0])
+            matched = bool(baas_image.compare_image(dummy, full_name, threshold=0.8, rgb_diff=20))
+            row["posScore"] = round(sim, 4)
+            row["posMatch"] = matched
+            if not matched or sim < 0.99:
+                errors.append("Positive compare_image failed for %s (%.4f)" % (key, sim))
+
+        max_neg_sim = -1.0
+        max_neg_key = None
+        neg_fps: List[str] = []
+        for rk, rimg in raw_frames.items():
+            if rk == key:
+                continue
+            dummy.latest_img_array = rimg
+            ss_img = baas_image.screenshot_cut(dummy, area)
+            if ss_img.shape[:2] != tpl.shape[:2]:
+                ss_r = cv2.resize(ss_img, (tpl.shape[1], tpl.shape[0]), interpolation=cv2.INTER_AREA)
+            else:
+                ss_r = ss_img
+            sim = float(cv2.matchTemplate(ss_r, tpl, cv2.TM_CCOEFF_NORMED)[0][0])
+            if sim > max_neg_sim:
+                max_neg_sim = sim
+                max_neg_key = rk
+            if baas_image.compare_image(dummy, full_name, threshold=0.8, rgb_diff=20):
+                neg_fps.append("%s(%.3f)" % (rk, sim))
+
+        if max_neg_key is not None:
+            row["maxNegKey"] = max_neg_key
+            row["maxNegScore"] = round(max_neg_sim, 4)
+        row["negFalsePositives"] = neg_fps
+        if neg_fps:
+            errors.append("False positive for %s on %s" % (key, ", ".join(neg_fps)))
+
+        row["ok"] = (
+            row["exists"]
+            and row["dimOk"]
+            and row["loaded"]
+            and (row["posMatch"] in (None, True))
+            and len(neg_fps) == 0
+        )
+        rows.append(row)
+
+    # Build PR-ready Markdown table (per AGENTS.md section 7)
+    md_lines = [
+        "### `%s/%s` Template Verification (`compare_image`, threshold=0.8, rgb_diff=20)" % (locale, module_id),
+        "",
+        "| Key | Box `(x1, y1, x2, y2)` | Size | Pos Score | Max Neg | Status |",
+        "| --- | --- | --- | ---: | --- | --- |",
+    ]
+    for r in rows:
+        b = r["box"]
+        size_s = "%dx%d" % (b[2] - b[0], b[3] - b[1])
+        pos_s = ("%.4f" % r["posScore"]) if r["posScore"] is not None else "—"
+        neg_s = (
+            "`%s`: %.3f" % (r["maxNegKey"], r["maxNegScore"])
+            if r["maxNegKey"] is not None
+            else "—"
+        )
+        st = "PASS" if r["ok"] else "FAIL"
+        md_lines.append("| `%s` | `%s` | %s | %s | %s | %s |" % (r["key"], tuple(b), size_s, pos_s, neg_s, st))
+
+    return {
+        "passed": len(errors) == 0,
+        "errorCount": len(errors),
+        "errors": errors,
+        "rows": rows,
+        "markdownReport": "\n".join(md_lines),
+    }

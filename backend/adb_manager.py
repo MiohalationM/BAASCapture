@@ -1,0 +1,294 @@
+"""Device-agnostic ADB discovery, health checks, and lossless screenshot capture."""
+
+import os
+import re
+import shutil
+import socket
+import subprocess
+from typing import Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+# Common local Android emulator ADB TCP ports across macOS / Windows / Linux.
+# Probed on demand (only when the user clicks Discover or no device is attached);
+# never hardcoded to a single vendor.
+COMMON_LOCAL_ADB_PORTS = [
+    (16384, "MuMu Player (16384)"),
+    (16416, "MuMu Player Instance 2 (16416)"),
+    (7555, "MuMu Player Legacy (7555)"),
+    (5555, "Standard ADB / LDPlayer / BlueStacks (5555)"),
+    (5557, "Emulator Instance 2 (5557)"),
+    (5565, "BlueStacks (5565)"),
+    (62001, "NoxPlayer (62001)"),
+    (21503, "MEmu (21503)"),
+]
+
+
+def find_adb_binary() -> str:
+    """Locate adb on PATH or standard Homebrew / Android SDK locations."""
+    found = shutil.which("adb")
+    if found:
+        return found
+    candidates = [
+        "/opt/homebrew/bin/adb",
+        "/usr/local/bin/adb",
+        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
+    ]
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return "adb"
+
+
+def _run(cmd: List[str], timeout: float = 10.0, binary: bool = False):
+    res = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+    if binary:
+        return res.returncode, res.stdout, res.stderr.decode("utf-8", errors="replace").strip()
+    return (
+        res.returncode,
+        res.stdout.decode("utf-8", errors="replace").strip(),
+        res.stderr.decode("utf-8", errors="replace").strip(),
+    )
+
+
+def _port_open(host: str, port: int, timeout: float = 0.12) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        return sock.connect_ex((host, port)) == 0
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def _parse_adb_devices(output: str) -> List[Dict[str, str]]:
+    devices: List[Dict[str, str]] = []
+    for line in output.splitlines():
+        line = line.strip()
+        if not line or line.startswith("List of devices") or line.startswith("*"):
+            continue
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        serial = parts[0]
+        state = parts[1]
+        meta: Dict[str, str] = {}
+        for token in parts[2:]:
+            if ":" in token:
+                k, v = token.split(":", 1)
+                meta[k] = v
+        model = meta.get("model", "").replace("_", " ")
+        transport = "tcp" if ":" in serial else "usb"
+        label = "%s (%s)" % (model, serial) if model else serial
+        devices.append(
+            {
+                "serial": serial,
+                "state": state,
+                "model": model,
+                "transport": transport,
+                "label": label,
+            }
+        )
+    return devices
+
+
+def list_devices(probe_local: bool = False) -> Dict[str, object]:
+    """List connected ADB devices, optionally probing open local emulator ports."""
+    adb = find_adb_binary()
+    probed: List[str] = []
+
+    if probe_local:
+        for port, _hint in COMMON_LOCAL_ADB_PORTS:
+            if _port_open("127.0.0.1", port):
+                addr = "127.0.0.1:%d" % port
+                try:
+                    _run([adb, "connect", addr], timeout=2.5)
+                    probed.append(addr)
+                except Exception:
+                    pass
+
+    try:
+        rc, out, err = _run([adb, "devices", "-l"], timeout=5.0)
+    except FileNotFoundError:
+        return {
+            "adbPath": adb,
+            "adbAvailable": False,
+            "devices": [],
+            "probed": probed,
+            "error": "ADB binary not found on PATH.",
+        }
+    except Exception as exc:
+        return {
+            "adbPath": adb,
+            "adbAvailable": False,
+            "devices": [],
+            "probed": probed,
+            "error": str(exc),
+        }
+
+    if rc != 0:
+        return {
+            "adbPath": adb,
+            "adbAvailable": False,
+            "devices": [],
+            "probed": probed,
+            "error": err or "adb devices failed",
+        }
+
+    return {
+        "adbPath": adb,
+        "adbAvailable": True,
+        "devices": _parse_adb_devices(out),
+        "probed": probed,
+        "error": None,
+    }
+
+
+def connect_device(address: str) -> Dict[str, object]:
+    """Connect to a user-provided TCP ADB address (e.g. 127.0.0.1:5555)."""
+    addr = address.strip()
+    if not addr:
+        return {"ok": False, "message": "Address is empty."}
+    adb = find_adb_binary()
+    try:
+        rc, out, err = _run([adb, "connect", addr], timeout=5.0)
+    except Exception as exc:
+        return {"ok": False, "message": str(exc)}
+    combined = (out + " " + err).strip()
+    ok = rc == 0 and ("connected" in combined.lower() or "already connected" in combined.lower())
+    return {"ok": ok, "message": combined or ("Connected" if ok else "Connection failed")}
+
+
+def parse_wm_size(raw: str) -> Optional[Tuple[int, int]]:
+    """Parse override or physical size from `wm size` output."""
+    override = re.search(r"Override size:\s*(\d+)x(\d+)", raw)
+    if override:
+        return int(override.group(1)), int(override.group(2))
+    physical = re.search(r"Physical size:\s*(\d+)x(\d+)", raw)
+    if physical:
+        return int(physical.group(1)), int(physical.group(2))
+    return None
+
+
+def get_device_health(serial: str, include_focus: bool = False) -> Dict[str, object]:
+    """Inspect ADB readiness, 1280x720 geometry, and pointer_location with minimal emulator wakeups."""
+    adb = find_adb_binary()
+    if not serial:
+        return {
+            "connected": False,
+            "serial": "",
+            "resolutionOk": False,
+            "width": 0,
+            "height": 0,
+            "wmSizeRaw": "",
+            "pointerLocationOff": False,
+            "pointerLocationRaw": "",
+            "focus": "",
+            "error": "No device selected.",
+        }
+
+    try:
+        # Single lightweight shell call instead of 3-4 separate ADB round-trips + heavy dumpsys window
+        shell_cmd = (
+            "wm size; echo __PTR__; settings get system pointer_location"
+        )
+        rc, out, err = _run([adb, "-s", serial, "shell", shell_cmd], timeout=3.5)
+        if rc != 0:
+            return {
+                "connected": False,
+                "serial": serial,
+                "resolutionOk": False,
+                "width": 0,
+                "height": 0,
+                "wmSizeRaw": "",
+                "pointerLocationOff": False,
+                "pointerLocationRaw": "",
+                "focus": "",
+                "error": err or "Device unavailable",
+            }
+        parts = out.split("__PTR__", 1)
+        wm_raw = parts[0].strip()
+        ptr_raw = parts[1].strip() if len(parts) > 1 else ""
+
+        focus = ""
+        if include_focus:
+            _, win_raw, _ = _run([adb, "-s", serial, "shell", "dumpsys", "window"], timeout=4.0)
+            for line in win_raw.splitlines():
+                if "mCurrentFocus" in line or "mFocusedApp" in line:
+                    focus = line.strip()
+                    break
+    except Exception as exc:
+        return {
+            "connected": False,
+            "serial": serial,
+            "resolutionOk": False,
+            "width": 0,
+            "height": 0,
+            "wmSizeRaw": "",
+            "pointerLocationOff": False,
+            "pointerLocationRaw": "",
+            "focus": "",
+            "error": str(exc),
+        }
+
+    parsed = parse_wm_size(wm_raw)
+    w, h = parsed if parsed else (0, 0)
+    # Android `wm size` often reports 720x1280 in portrait-native config even when
+    # a landscape game outputs 1280x720; both orientations match 1280x720 target.
+    res_ok = sorted((w, h)) == [720, 1280]
+    ptr_clean = ptr_raw.strip()
+    ptr_off = ptr_clean != "1"
+
+    return {
+        "connected": True,
+        "serial": serial,
+        "resolutionOk": res_ok,
+        "width": w,
+        "height": h,
+        "wmSizeRaw": wm_raw.replace("\n", " | "),
+        "pointerLocationOff": ptr_off,
+        "pointerLocationRaw": ptr_clean or "null",
+        "focus": focus,
+        "error": None,
+    }
+
+
+def disable_pointer_location(serial: str) -> Dict[str, object]:
+    """Turn off Android pointer_location overlay on the selected device."""
+    adb = find_adb_binary()
+    rc, out, err = _run(
+        [adb, "-s", serial, "shell", "settings", "put", "system", "pointer_location", "0"],
+        timeout=4.0,
+    )
+    return {"ok": rc == 0, "message": err or out or "pointer_location set to 0"}
+
+
+def capture_lossless_bgr(serial: str) -> np.ndarray:
+    """Capture a lossless 3-channel BGR frame via `adb exec-out screencap -p`."""
+    adb = find_adb_binary()
+    rc, raw_bytes, err = _run(
+        [adb, "-s", serial, "exec-out", "screencap", "-p"],
+        timeout=8.0,
+        binary=True,
+    )
+    if rc != 0 or not raw_bytes:
+        raise RuntimeError("ADB screencap failed: %s" % (err or "empty output"))
+
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise RuntimeError("Failed to decode lossless PNG from ADB screencap.")
+
+    if img.ndim == 3 and img.shape[2] == 4:
+        img = cv2.cvtColor(img, cv2.COLOR_BGRA2BGR)
+    elif img.ndim != 3 or img.shape[2] != 3:
+        raise RuntimeError("Unexpected screenshot channels: %s" % (img.shape,))
+
+    return img

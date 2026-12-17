@@ -1,0 +1,115 @@
+import Foundation
+import XCTest
+@testable import BAASCaptureCore
+
+final class BAASCaptureCoreTests: XCTestCase {
+    private func sampleTask(_ index: Int, _ key: String, hasGap: Bool = true) -> CaptureTaskItem {
+        CaptureTaskItem(
+            index: index,
+            key: key,
+            order: index,
+            group: "A",
+            cost: .free,
+            title: key,
+            instruction: "go to \(key)",
+            caution: "",
+            box: [10, 10, 110, 40],
+            audit: TemplateAuditInfo(
+                exists: !hasGap,
+                path: "/tmp/\(key).png",
+                actualPath: nil,
+                expectedSize: [100, 30],
+                actualSize: [0, 0],
+                channels: 0,
+                issues: hasGap ? ["missing"] : []
+            ),
+            reference: nil,
+            capture: nil
+        )
+    }
+
+    private func sampleCapture(_ key: String) -> CaptureRecord {
+        CaptureRecord(
+            key: key,
+            capturedAt: "2026-12-18T00:00:00Z",
+            rawPath: "/tmp/raw/\(key).png",
+            focusPath: "/tmp/preview/\(key)_focus.png",
+            thumbPath: "/tmp/preview/\(key)_thumb.png",
+            loupePath: "/tmp/preview/\(key)_loupe.png",
+            width: 1280,
+            height: 720,
+            channels: 3,
+            quality: QualityReport(
+                status: "ok",
+                roiMeanLuma: 180.0,
+                roiContrast: 42.0,
+                duplicateScore: 0.1,
+                warnings: []
+            )
+        )
+    }
+
+    func testNavigatorAutoAdvanceSkipAndRetake() {
+        var nav = SessionNavigator(tasks: [
+            sampleTask(1, "menu"),
+            sampleTask(2, "info"),
+            sampleTask(3, "room")
+        ])
+        XCTAssertEqual(nav.activeKey, "menu")
+        XCTAssertEqual(nav.capturedCount, 0)
+
+        // Capturing #1 auto-advances to #2 while pinning #1 in review strip
+        nav.recordCapture(sampleCapture("menu"))
+        XCTAssertEqual(nav.activeKey, "info")
+        XCTAssertEqual(nav.lastCapturedKey, "menu")
+        XCTAssertEqual(nav.capturedCount, 1)
+
+        // Skipping #2 moves to #3
+        nav.skipCurrent()
+        XCTAssertEqual(nav.activeKey, "room")
+        XCTAssertTrue(nav.skippedKeys.contains("info"))
+
+        // Capturing #3 wraps back to skipped uncaptured #2
+        nav.recordCapture(sampleCapture("room"))
+        XCTAssertEqual(nav.activeKey, "info")
+        XCTAssertEqual(nav.capturedCount, 2)
+
+        // Retake last clears #3 and focuses #3 immediately
+        let retaking = nav.prepareRetakeLast()
+        XCTAssertEqual(retaking, "room")
+        XCTAssertEqual(nav.activeKey, "room")
+        XCTAssertEqual(nav.capturedCount, 1)
+    }
+
+    func testShortcutDefaultsAndConflictDetection() {
+        let map = ShortcutMap()
+        XCTAssertEqual(map.spec(for: .capture).displayString, "⌥⇧S")
+        XCTAssertEqual(map.spec(for: .retakeLast).displayString, "⌥⇧R")
+        XCTAssertEqual(map.spec(for: .skipNext).displayString, "⌥⇧N")
+        XCTAssertEqual(map.spec(for: .previousItem).displayString, "⌥⇧P")
+        XCTAssertEqual(map.spec(for: .toggleLoupe).displayString, "⌥⇧V")
+        XCTAssertEqual(map.spec(for: .toggleHUD).displayString, "⌥⇧H")
+
+        let conflict = map.conflict(for: map.spec(for: .retakeLast), excluding: .capture)
+        XCTAssertEqual(conflict, .retakeLast)
+        XCTAssertNil(map.conflict(for: map.spec(for: .capture), excluding: .capture))
+    }
+
+    func testDiagnosticRedactorStripsUserPathsAndTokens() {
+        let raw = "repo=/Users/example/Projects/BAASCapture token=abc123 Bearer xyz.456"
+        let clean = DiagnosticRedactor.redact(raw)
+        XCTAssertFalse(clean.contains("/Users/example"))
+        XCTAssertFalse(clean.contains("abc123"))
+        XCTAssertFalse(clean.contains("xyz.456"))
+        XCTAssertTrue(clean.contains("/Users/<redacted>"))
+    }
+
+    func testCanonicalBundleIdentifier() {
+        XCTAssertEqual(AppBrand.bundleIdentifier, "io.github.miohalationm.baascapture")
+    }
+
+    func testAppearanceAndSurfaceEnums() {
+        XCTAssertEqual(AppearanceMode.allCases.map(\.rawValue), ["system", "light", "dark"])
+        XCTAssertEqual(SurfaceMaterial.allCases.map(\.rawValue), ["solid", "vibrancy"])
+    }
+}
