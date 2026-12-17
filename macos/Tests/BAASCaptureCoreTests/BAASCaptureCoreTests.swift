@@ -132,4 +132,19 @@ final class BAASCaptureCoreTests: XCTestCase {
         )
         XCTAssertEqual(clean.gapSummary, "")
     }
+
+    func testWorkflowPromptIncludesTargetAndMCPTools() {
+        let prompt = WorkflowPromptBuilder.buildAgentPrompt(
+            locale: "Global_ko-kr",
+            module: "total_assault",
+            capturedCount: 8,
+            totalCount: 13,
+            sessionDir: "/tmp/sessions/Global_ko-kr__total_assault",
+            gitBranch: "feat/global-total-assault-templates"
+        )
+        XCTAssertTrue(prompt.contains("Global_ko-kr"))
+        XCTAssertTrue(prompt.contains("baas_render_contact_sheet"))
+        XCTAssertTrue(prompt.contains("baas_apply_and_verify"))
+        XCTAssertTrue(prompt.contains("8/13"))
+    }
 }

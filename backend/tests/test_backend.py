@@ -177,6 +177,74 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(ctrl["seq"], 1)
             self.assertEqual(ctrl["locale"], "Global_ko-kr")
 
+            # Seed one raw capture and test contact sheet + clear_capture + clear_plan
+            sess_dir = disp.store.session_dir("Global_ko-kr", "total_assault")
+            raw_p = os.path.join(sess_dir, "raw", "menu.png")
+            focus_p = os.path.join(sess_dir, "preview", "menu_focus.png")
+            thumb_p = os.path.join(sess_dir, "preview", "menu_thumb.png")
+            cv2.imwrite(raw_p, np.full((720, 1280, 3), 200, dtype=np.uint8))
+            cv2.imwrite(focus_p, np.full((40, 120, 3), 210, dtype=np.uint8))
+            cv2.imwrite(thumb_p, np.full((180, 320, 3), 200, dtype=np.uint8))
+            disp.store.save_meta(
+                "Global_ko-kr",
+                "total_assault",
+                {
+                    "lastCapturedKey": "menu",
+                    "captures": {
+                        "menu": {
+                            "key": "menu",
+                            "rawPath": raw_p,
+                            "focusPath": focus_p,
+                            "thumbPath": thumb_p,
+                            "width": 1280,
+                            "height": 720,
+                            "quality": {"status": "ok", "roiMeanLuma": 200.0},
+                        }
+                    },
+                },
+            )
+            sheet_resp = disp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "baas_render_contact_sheet",
+                        "arguments": {"locale": "Global_ko-kr", "module": "total_assault"},
+                    },
+                }
+            )
+            self.assertFalse(sheet_resp["result"].get("isError", False))
+            self.assertTrue(os.path.isfile(os.path.join(sess_dir, "preview", "contact_sheet.png")))
+
+            clr_cap = disp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 6,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "baas_clear_capture",
+                        "arguments": {"locale": "Global_ko-kr", "module": "total_assault", "key": "menu"},
+                    },
+                }
+            )
+            self.assertFalse(clr_cap["result"].get("isError", False))
+            self.assertEqual(disp.store.load_hud_control()["activeKey"], "menu")
+
+            clr_plan = disp.handle_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "baas_clear_plan",
+                        "arguments": {"locale": "Global_ko-kr", "module": "total_assault"},
+                    },
+                }
+            )
+            self.assertFalse(clr_plan["result"].get("isError", False))
+            self.assertIsNone(disp.store.load_plan("Global_ko-kr", "total_assault"))
+
     def test_decode_raw_screencap_12_and_16_byte_headers(self):
         import struct
         w, h = 4, 2

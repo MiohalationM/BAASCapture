@@ -115,6 +115,37 @@ public actor BackendClient {
         )
     }
 
+    public func clearPlan(locale: String, module: String) async throws -> SimpleActionResponse {
+        try await post("plan/clear", body: ["locale": locale, "module": module])
+    }
+
+    public func applyCrop(
+        repoRoot: String,
+        locale: String,
+        module: String,
+        key: String,
+        box: [Int]
+    ) async throws -> CropApplyResponse {
+        try await post(
+            "crop/apply",
+            body: [
+                "repo": repoRoot,
+                "locale": locale,
+                "module": module,
+                "key": key,
+                "box": box
+            ]
+        )
+    }
+
+    public func gitCheckout(repoRoot: String, branch: String, createFrom: String? = nil) async throws -> GitCheckoutResponse {
+        var payload: [String: Any] = ["repo": repoRoot, "branch": branch]
+        if let createFrom, !createFrom.isEmpty {
+            payload["createFrom"] = createFrom
+        }
+        return try await post("repo/git/checkout", body: payload)
+    }
+
     public func verifyModule(repoRoot: String, locale: String, module: String) async throws -> VerifyReport {
         try await post(
             "verify",

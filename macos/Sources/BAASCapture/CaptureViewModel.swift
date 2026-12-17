@@ -38,7 +38,9 @@ final class CaptureViewModel {
     var modulePriority: String = ""
     var planSource: String?
     var gitBranch: String = ""
+    var gitBranches: [String] = []
     var gitDirtyCount: Int = 0
+    var gitDirtyFiles: [String] = []
 
     // Capture & UI state
     var isCapturing = false
@@ -49,6 +51,8 @@ final class CaptureViewModel {
     var imageVersionToken: Int = 0
     var showLoupe = false
     var showDevicePopover = false
+    var showMCPPopover = false
+    var showGitPopover = false
     var showAuditSheet = false
     var showSettingsSheet = false
     var verifyReport: VerifyReport?
@@ -200,6 +204,105 @@ final class CaptureViewModel {
         showBanner("已复制 MCP 配置", isError: false)
     }
 
+    func resolveSkillFileURL() -> URL? {
+        let fm = FileManager.default
+        if let res = Bundle.main.resourceURL {
+            let bundled = res.appendingPathComponent("skills/baas-capture/SKILL.md")
+            if fm.fileExists(atPath: bundled.path) { return bundled }
+        }
+        let dev = URL(fileURLWithPath: "\(NSHomeDirectory())/Projects/BAASCapture/skills/baas-capture/SKILL.md")
+        return fm.fileExists(atPath: dev.path) ? dev : nil
+    }
+
+    func copySkillDocument() {
+        guard let url = resolveSkillFileURL(),
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            showBanner("未找到 SKILL.md", isError: true)
+            return
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        showBanner("已复制 Skill 文档", isError: false)
+    }
+
+    func revealSkillFolder() {
+        guard let url = resolveSkillFileURL() else {
+            showBanner("未找到 Skill 目录", isError: true)
+            return
+        }
+        NSWorkspace.shared.selectFile(url.path, inFileViewerRootedAtPath: url.deletingLastPathComponent().path)
+    }
+
+    func copyAgentWorkflowPrompt() {
+        let prompt = WorkflowPromptBuilder.buildAgentPrompt(
+            locale: selectedLocale,
+            module: selectedModule,
+            capturedCount: navigator.capturedCount,
+            totalCount: navigator.totalCount,
+            sessionDir: sessionDir,
+            gitBranch: gitBranch
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(prompt, forType: .string)
+        showBanner("已复制任务提示词", isError: false)
+    }
+
+    func clearCurrentPlan() async {
+        guard let client else { return }
+        do {
+            _ = try await client.clearPlan(locale: selectedLocale, module: selectedModule)
+            showMCPPopover = false
+            await reloadTasks()
+            showBanner("已清除 MCP 编排", isError: false)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    func reconnectSelectedDevice() async {
+        guard !selectedSerial.isEmpty else {
+            await refreshDevices(probeLocal: true)
+            return
+        }
+        if selectedSerial.contains(":") {
+            let msg = await connectCustomDevice(address: selectedSerial)
+            showBanner(msg, isError: !deviceHealth.connected)
+        } else {
+            await refreshDevices(probeLocal: false)
+        }
+    }
+
+    func checkoutGitBranch(_ branch: String, createFrom: String? = nil) async -> String? {
+        guard let client else { return "后端未就绪" }
+        do {
+            let res = try await client.gitCheckout(repoRoot: repoRoot, branch: branch, createFrom: createFrom)
+            showGitPopover = false
+            await syncHUDState(applyRemoteControl: false)
+            await reloadRepoAndSession()
+            showBanner("已切至 \(res.branch)", isError: false)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func applyCropBox(key: String, box: [Int]) async {
+        guard let client else { return }
+        do {
+            let res = try await client.applyCrop(
+                repoRoot: repoRoot,
+                locale: selectedLocale,
+                module: selectedModule,
+                key: key,
+                box: box
+            )
+            await reloadTasks()
+            showBanner("已写入 \(res.result.key) (\(res.result.size[0])×\(res.result.size[1]))", isError: false)
+        } catch {
+            showBanner("写入失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
     func start() async {
         backendReady = false
         backendError = nil
@@ -250,7 +353,9 @@ final class CaptureViewModel {
         guard let state = try? await client.hudState(repoRoot: repoRoot) else { return }
 
         self.gitBranch = state.git.branch
+        self.gitBranches = state.git.branches ?? []
         self.gitDirtyCount = state.git.dirtyCount
+        self.gitDirtyFiles = state.git.dirtyFiles
 
         if lastSeenControlSeq == nil {
             lastSeenControlSeq = state.seq
@@ -278,6 +383,9 @@ final class CaptureViewModel {
                 await reloadModulesAndTasks()
             } else {
                 await reloadTasks()
+            }
+            if let targetKey = state.activeKey, !targetKey.isEmpty {
+                navigator.select(key: targetKey)
             }
             if let note = state.note, !note.isEmpty {
                 showBanner(note, isError: false)

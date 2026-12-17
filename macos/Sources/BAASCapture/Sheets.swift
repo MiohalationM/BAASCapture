@@ -29,6 +29,24 @@ struct DeviceSelectorPopover: View {
                 .help("刷新")
             }
 
+            if !vm.deviceHealth.connected && !vm.selectedSerial.isEmpty {
+                Button {
+                    Task { await vm.reconnectSelectedDevice() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "bolt.horizontal.circle")
+                            .font(.system(size: 11.5))
+                        Text("重连 \(vm.currentDeviceButtonLabel)")
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .foregroundStyle(theme.accentText)
+                }
+                .buttonStyle(.plain)
+            }
+
             if vm.devices.isEmpty {
                 Text("未发现设备。可扫描本机端口或手动连接。")
                     .font(.system(size: 11.5))
@@ -400,17 +418,32 @@ struct SettingsSheet: View {
 
                 Divider().overlay(theme.hairline)
 
-                // Workspace & MCP
+                // Workspace, Skill & MCP
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("工作区与 MCP")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(theme.textMuted)
-                        Spacer()
+                    Text("工作区、MCP 与 Agent Skill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.textMuted)
+
+                    HStack(spacing: 6) {
                         Button("复制 MCP 配置") {
                             vm.copyMCPConfigSnippet()
                         }
-                        .controlSize(.mini)
+                        .controlSize(.small)
+
+                        Button("复制 Skill 文档") {
+                            vm.copySkillDocument()
+                        }
+                        .controlSize(.small)
+
+                        Button("复制任务提示词") {
+                            vm.copyAgentWorkflowPrompt()
+                        }
+                        .controlSize(.small)
+
+                        Button("Skill 目录") {
+                            vm.revealSkillFolder()
+                        }
+                        .controlSize(.small)
                     }
 
                     HStack(spacing: 6) {
@@ -587,6 +620,123 @@ struct VerifyReportSheet: View {
         }
         .padding(16)
         .frame(width: 550, height: 400)
+        .background(theme.canvas)
+        .foregroundStyle(theme.textPrimary)
+    }
+}
+
+// MARK: - Git Branch Safety Popover
+
+struct GitBranchPopover: View {
+    @Bindable var vm: CaptureViewModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var newBranchName = ""
+    @State private var baseRef = "origin/master"
+    @State private var errorMsg: String?
+
+    private var theme: StudioTheme { StudioTheme(isDark: colorScheme == .dark) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Git 分支")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                if vm.gitDirtyCount > 0 {
+                    Text("\(vm.gitDirtyCount) 处未提交")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(theme.amber)
+                } else {
+                    Text("工作区干净")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.emerald)
+                }
+            }
+
+            if !vm.gitDirtyFiles.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(vm.gitDirtyFiles.prefix(8), id: \.self) { line in
+                            Text(line)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 72)
+                .padding(6)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+            }
+
+            if !vm.gitBranches.isEmpty {
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(vm.gitBranches, id: \.self) { br in
+                            Button {
+                                Task {
+                                    errorMsg = await vm.checkoutGitBranch(br)
+                                }
+                            } label: {
+                                HStack {
+                                    Text(br)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if br == vm.gitBranch {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .foregroundStyle(theme.accentText)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    br == vm.gitBranch ? theme.accent.opacity(0.14) : theme.surface,
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(br == vm.gitBranch || vm.gitDirtyCount > 0)
+                        }
+                    }
+                }
+                .frame(maxHeight: 130)
+            }
+
+            Divider().overlay(theme.hairline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("新建分支（基于 \(baseRef)）")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(theme.textMuted)
+                HStack(spacing: 6) {
+                    TextField("feat/...", text: $newBranchName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+                    Button("创建") {
+                        let name = newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        Task {
+                            errorMsg = await vm.checkoutGitBranch(name, createFrom: baseRef)
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty || vm.gitDirtyCount > 0)
+                }
+            }
+
+            if let errorMsg {
+                Text(errorMsg)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.crimson)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .frame(width: 310)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
     }

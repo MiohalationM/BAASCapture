@@ -179,6 +179,62 @@ def ensure_loupe_artifact(raw_path: str, loupe_path: str, box: Tuple[int, int, i
     return render_loupe_from_array(img, box, loupe_path, key)
 
 
+def render_session_contact_sheet(
+    captures: Dict[str, dict],
+    out_path: str,
+) -> Dict[str, object]:
+    """Render a compact visual audit sheet of all captured frames in a session."""
+    keys = sorted(k for k, v in captures.items() if v and os.path.isfile(v.get("rawPath", "")))
+    if not keys:
+        raise ValueError("No captured frames available in this session.")
+
+    row_h = 112
+    canvas_w = 1180
+    canvas = np.full((len(keys) * row_h + 24, canvas_w, 3), 24, dtype=np.uint8)
+    for i, k in enumerate(keys):
+        cap = captures[k]
+        y = 12 + i * row_h
+        cv2.line(canvas, (0, y), (canvas_w, y), (58, 58, 58), 1)
+        cv2.putText(canvas, k[:32], (10, y + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (235, 235, 235), 1, cv2.LINE_AA)
+        if len(k) > 32:
+            cv2.putText(canvas, k[32:], (10, y + 48), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 180, 180), 1, cv2.LINE_AA)
+        q = cap.get("quality", {})
+        status = q.get("status", "ok")
+        luma = q.get("roiMeanLuma", 0)
+        color = (90, 225, 130) if status == "ok" else (70, 185, 250)
+        cv2.putText(
+            canvas,
+            "%s  Y=%d  %dx%d" % (status, int(luma), cap.get("width", 0), cap.get("height", 0)),
+            (10, y + 76),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.44,
+            color,
+            1,
+            cv2.LINE_AA,
+        )
+
+        fp = cap.get("focusPath", "")
+        if fp and os.path.isfile(fp):
+            fim = cv2.imread(fp, cv2.IMREAD_COLOR)
+            if fim is not None:
+                fh, fw = fim.shape[:2]
+                sc = min(1.0, 620.0 / fw, (row_h - 16.0) / fh)
+                nw, nh = max(1, int(fw * sc)), max(1, int(fh * sc))
+                fr = cv2.resize(fim, (nw, nh), interpolation=cv2.INTER_AREA if sc < 1 else cv2.INTER_NEAREST)
+                canvas[y + 8 : y + 8 + nh, 330 : 330 + nw] = fr
+
+        tp = cap.get("thumbPath", "")
+        if tp and os.path.isfile(tp):
+            tim = cv2.imread(tp, cv2.IMREAD_COLOR)
+            if tim is not None:
+                tr = cv2.resize(tim, (168, 94), interpolation=cv2.INTER_AREA)
+                canvas[y + 9 : y + 9 + 94, 996 : 996 + 168] = tr
+
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    cv2.imwrite(out_path, canvas, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    return {"path": out_path, "count": len(keys), "keys": keys}
+
+
 def suggest_tight_box(
     raw_path: str,
     seed_box: Tuple[int, int, int, int],

@@ -174,7 +174,7 @@ final class FloatingHUDController {
         }
         if loupePanel == nil {
             let loupeW: CGFloat = 676
-            let loupeH: CGFloat = 446
+            let loupeH: CGFloat = 468
             let hudFrame = panel.frame
             let screenFrame = (panel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
             let x = max(screenFrame.minX + 16, hudFrame.minX - loupeW - 14)

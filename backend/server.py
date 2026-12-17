@@ -67,11 +67,28 @@ class SessionStore:
             pass
         return {"seq": 0, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
 
+    def clear_capture(self, locale: str, module_id: str, key: str) -> bool:
+        sess_meta = self.load_meta(locale, module_id)
+        cap = sess_meta.get("captures", {}).pop(key, None)
+        if cap:
+            for path_key in ("rawPath", "focusPath", "thumbPath", "loupePath"):
+                p = cap.get(path_key)
+                if p and os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        if sess_meta.get("lastCapturedKey") == key:
+            sess_meta["lastCapturedKey"] = None
+        self.save_meta(locale, module_id, sess_meta)
+        return cap is not None
+
     def push_hud_control(
         self,
         locale: Optional[str] = None,
         module: Optional[str] = None,
         gaps_only: Optional[bool] = None,
+        active_key: Optional[str] = None,
         note: Optional[str] = None,
     ) -> Dict[str, Any]:
         cur = self.load_hud_control()
@@ -82,6 +99,7 @@ class SessionStore:
             cur["module"] = module
         if gaps_only is not None:
             cur["gapsOnly"] = bool(gaps_only)
+        cur["activeKey"] = active_key
         if note is not None:
             cur["note"] = note
         cur["updatedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -168,9 +186,9 @@ class SessionStore:
 
 
 def get_git_status(repo_root: str) -> Dict[str, Any]:
-    """Read current branch and working tree status without mutating the repository."""
+    """Read current branch, local branch list, and working tree status without mutating the repo."""
     if not repo_root or not os.path.isdir(repo_root):
-        return {"isGit": False, "branch": "", "dirtyCount": 0, "dirtyFiles": []}
+        return {"isGit": False, "branch": "", "branches": [], "dirtyCount": 0, "dirtyFiles": []}
     try:
         br = subprocess.run(
             ["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
@@ -179,7 +197,7 @@ def get_git_status(repo_root: str) -> Dict[str, Any]:
             timeout=3.0,
         )
         if br.returncode != 0:
-            return {"isGit": False, "branch": "", "dirtyCount": 0, "dirtyFiles": []}
+            return {"isGit": False, "branch": "", "branches": [], "dirtyCount": 0, "dirtyFiles": []}
         branch = br.stdout.decode("utf-8", errors="replace").strip()
         st = subprocess.run(
             ["git", "-C", repo_root, "status", "--porcelain"],
@@ -188,14 +206,24 @@ def get_git_status(repo_root: str) -> Dict[str, Any]:
             timeout=3.0,
         )
         lines = [ln for ln in st.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        bl = subprocess.run(
+            ["git", "-C", repo_root, "for-each-ref", "--format=%(refname:short)", "refs/heads/"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=3.0,
+        )
+        branches = [
+            b.strip() for b in bl.stdout.decode("utf-8", errors="replace").splitlines() if b.strip()
+        ]
         return {
             "isGit": True,
             "branch": branch,
+            "branches": branches[:25],
             "dirtyCount": len(lines),
             "dirtyFiles": lines[:30],
         }
     except Exception:
-        return {"isGit": False, "branch": "", "dirtyCount": 0, "dirtyFiles": []}
+        return {"isGit": False, "branch": "", "branches": [], "dirtyCount": 0, "dirtyFiles": []}
 
 
 def checkout_git_branch(repo_root: str, branch: str, create_from: Optional[str] = None) -> Dict[str, Any]:
@@ -402,6 +430,7 @@ def make_handler(ctx: AppContext):
                             "locale": ctrl.get("locale"),
                             "module": ctrl.get("module"),
                             "gapsOnly": ctrl.get("gapsOnly"),
+                            "activeKey": ctrl.get("activeKey"),
                             "note": ctrl.get("note"),
                             "updatedAt": ctrl.get("updatedAt"),
                             "plansMtime": ctx.store.latest_plans_mtime(),
@@ -539,20 +568,18 @@ def make_handler(ctx: AppContext):
                     locale = str(body.get("locale", "Global_zh-tw"))
                     module_id = str(body.get("module", "total_assault"))
                     key = str(body.get("key", ""))
+                    removed = ctx.store.clear_capture(locale, module_id, key)
+                    self._send_json(200, {"ok": True, "removed": removed})
+                    return
+
+                if route == "/session/contact-sheet":
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    sess_dir = ctx.store.session_dir(locale, module_id)
                     sess_meta = ctx.store.load_meta(locale, module_id)
-                    cap = sess_meta.get("captures", {}).pop(key, None)
-                    if cap:
-                        for path_key in ("rawPath", "focusPath", "thumbPath", "loupePath"):
-                            p = cap.get(path_key)
-                            if p and os.path.isfile(p):
-                                try:
-                                    os.remove(p)
-                                except OSError:
-                                    pass
-                    if sess_meta.get("lastCapturedKey") == key:
-                        sess_meta["lastCapturedKey"] = None
-                    ctx.store.save_meta(locale, module_id, sess_meta)
-                    self._send_json(200, {"ok": True})
+                    out_path = os.path.join(sess_dir, "preview", "contact_sheet.png")
+                    sheet = image_ops.render_session_contact_sheet(sess_meta.get("captures", {}), out_path)
+                    self._send_json(200, {"ok": True, "sheet": sheet})
                     return
 
                 if route == "/plan/push":
@@ -586,6 +613,7 @@ def make_handler(ctx: AppContext):
                         locale=body.get("locale"),
                         module=body.get("module"),
                         gaps_only=body.get("gapsOnly"),
+                        active_key=body.get("activeKey"),
                         note=body.get("note"),
                     )
                     self._send_json(200, {"ok": True, "control": ctrl})

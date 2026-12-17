@@ -8,8 +8,8 @@ ROOT_DIR="$(cd "$MACOS_DIR/.." && pwd)"
 APP_NAME="BAAS Capture"
 EXEC_NAME="BAASCapture"
 BUNDLE_ID="io.github.miohalationm.baascapture"
-VERSION="${VERSION:-0.4.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-4}"
+VERSION="${VERSION:-0.5.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-5}"
 
 echo "==> Running Swift unit tests..."
 (cd "$MACOS_DIR" && swift test)
@@ -21,7 +21,7 @@ BIN_PATH="$MACOS_DIR/.build/release/$EXEC_NAME"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/backend"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/backend" "$APP_BUNDLE/Contents/Resources/skills/baas-capture"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$EXEC_NAME"
 
@@ -33,6 +33,9 @@ fi
 for f in server.py mcp_server.py adb_manager.py baas_scanner.py image_ops.py guides.json; do
   cp "$ROOT_DIR/backend/$f" "$APP_BUNDLE/Contents/Resources/backend/$f"
 done
+
+# Bundle portable Agent Skill document for user-controlled installation
+cp "$ROOT_DIR/skills/baas-capture/SKILL.md" "$APP_BUNDLE/Contents/Resources/skills/baas-capture/SKILL.md"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

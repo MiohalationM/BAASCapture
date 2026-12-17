@@ -69,6 +69,45 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "baas_clear_plan",
+        "description": "Clear the temporary MCP capture plan for a (locale, module) and restore default guides in the live HUD.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "locale": {"type": "string"},
+                "module": {"type": "string"},
+            },
+            "required": ["locale", "module"],
+        },
+    },
+    {
+        "name": "baas_clear_capture",
+        "description": "Remove an invalid captured frame from a session and optionally refocus the live BAAS Capture HUD on that key for immediate retake.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "locale": {"type": "string"},
+                "module": {"type": "string"},
+                "key": {"type": "string"},
+                "refocusHud": {"type": "boolean", "default": True},
+                "note": {"type": "string"},
+            },
+            "required": ["locale", "module", "key"],
+        },
+    },
+    {
+        "name": "baas_render_contact_sheet",
+        "description": "Stitch all captured frames in a (locale, module) session into a single visual audit PNG (1:1 focus crop + full thumbnail + luma) and return its path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "locale": {"type": "string"},
+                "module": {"type": "string"},
+            },
+            "required": ["locale", "module"],
+        },
+    },
+    {
         "name": "baas_switch_hud",
         "description": "Live-control the running BAAS Capture HUD: switch active locale, module, gaps-only filter, or display a short status banner.",
         "inputSchema": {
@@ -201,11 +240,41 @@ class MCPDispatcher:
                 )
             return {"ok": True, "planPath": path, "itemCount": len(items)}
 
+        if name == "baas_clear_plan":
+            locale = str(args["locale"])
+            module = str(args["module"])
+            removed = self.store.clear_plan(locale, module)
+            self.store.push_hud_control(locale=locale, module=module, note="已清除 MCP 编排")
+            return {"ok": True, "removed": removed}
+
+        if name == "baas_clear_capture":
+            locale = str(args["locale"])
+            module = str(args["module"])
+            key = str(args["key"])
+            removed = self.store.clear_capture(locale, module, key)
+            if args.get("refocusHud", True):
+                self.store.push_hud_control(
+                    locale=locale,
+                    module=module,
+                    active_key=key,
+                    note=str(args.get("note") or ("请重拍 " + key)),
+                )
+            return {"ok": True, "removed": removed}
+
+        if name == "baas_render_contact_sheet":
+            locale = str(args["locale"])
+            module = str(args["module"])
+            sess_dir = self.store.session_dir(locale, module)
+            meta = self.store.load_meta(locale, module)
+            out_path = os.path.join(sess_dir, "preview", "contact_sheet.png")
+            return image_ops.render_session_contact_sheet(meta.get("captures", {}), out_path)
+
         if name == "baas_switch_hud":
             ctrl = self.store.push_hud_control(
                 locale=args.get("locale"),
                 module=args.get("module"),
                 gaps_only=args.get("gapsOnly"),
+                active_key=args.get("activeKey"),
                 note=args.get("note"),
             )
             return {"ok": True, "control": ctrl}
@@ -290,7 +359,7 @@ class MCPDispatcher:
                 "result": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "baas-capture-mcp", "version": "0.3.0"},
+                    "serverInfo": {"name": "baas-capture-mcp", "version": "0.5.0"},
                 },
             }
 

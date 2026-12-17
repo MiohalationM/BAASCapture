@@ -175,12 +175,33 @@ private struct TopChromeBar: View {
                     .font(.system(size: 12.5, weight: .semibold))
 
                 if vm.planSource != nil {
-                    Text("MCP")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(theme.accentText)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    Button {
+                        vm.showMCPPopover.toggle()
+                    } label: {
+                        Text("MCP")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(theme.accentText)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("管理 MCP 动态编排")
+                    .popover(isPresented: $vm.showMCPPopover, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("当前由 MCP 编排清单")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("\(vm.selectedLocale) / \(vm.selectedModule)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(theme.textMuted)
+                            Button("清除编排，恢复默认") {
+                                Task { await vm.clearCurrentPlan() }
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(12)
+                        .frame(width: 210)
+                    }
                 }
 
                 Spacer()
@@ -323,6 +344,19 @@ private struct TopChromeBar: View {
         .padding(.top, 9)
         .padding(.bottom, 9)
         .background(vm.surfaceMaterial == .vibrancy ? Color.clear : theme.chromeBar)
+        .overlay(alignment: .bottomLeading) {
+            // Razor 2pt completion hairline (zero vertical footprint)
+            let progress = vm.navigator.totalCount > 0
+                ? Double(vm.navigator.capturedCount) / Double(vm.navigator.totalCount)
+                : 0
+            GeometryReader { geo in
+                Rectangle()
+                    .fill(vm.navigator.isAllCaptured ? theme.emerald : theme.accent)
+                    .frame(width: geo.size.width * progress, height: 2)
+                    .animation(.easeOut(duration: 0.22), value: progress)
+            }
+            .frame(height: 2)
+        }
     }
 
     private func shortLocale(_ loc: String) -> String {
@@ -905,30 +939,44 @@ private struct BottomFooterBar: View {
 
             HStack(spacing: 6) {
                 if !vm.gitBranch.isEmpty {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(vm.gitBranch)
-                            .font(.system(size: 10, design: .monospaced))
-                            .lineLimit(1)
-                        if vm.gitDirtyCount > 0 {
-                            Text("*\(vm.gitDirtyCount)")
-                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(theme.amber)
+                    Button {
+                        vm.showGitPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(vm.gitBranch)
+                                .font(.system(size: 10, design: .monospaced))
+                                .lineLimit(1)
+                            if vm.gitDirtyCount > 0 {
+                                Text("*\(vm.gitDirtyCount)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(theme.amber)
+                            }
                         }
+                        .foregroundStyle(theme.textMuted)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .background(theme.surfaceHover.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
-                    .foregroundStyle(theme.textMuted)
+                    .buttonStyle(.plain)
+                    .help("查看或切换 Git 分支")
+                    .popover(isPresented: $vm.showGitPopover, arrowEdge: .top) {
+                        GitBranchPopover(vm: vm)
+                    }
                 }
 
                 Spacer(minLength: 4)
 
-                FooterActionButton(theme: theme, symbol: "doc.on.doc", title: "目录") {
-                    vm.copySessionPath()
+                FooterActionButton(theme: theme, symbol: "sparkles", title: "提示词") {
+                    vm.copyAgentWorkflowPrompt()
                 }
+                .help("复制附带当前路径与 MCP 步骤的任务提示词")
 
                 FooterActionButton(theme: theme, symbol: "folder", title: nil) {
                     vm.revealSessionInFinder()
                 }
+                .help("打开无损原图目录")
 
                 FooterActionButton(theme: theme, symbol: "checkmark.shield", title: vm.isVerifying ? "校验中" : "校验") {
                     Task { await vm.runVerify() }
@@ -942,11 +990,24 @@ private struct BottomFooterBar: View {
     }
 }
 
-// MARK: - On-Demand 640x360 Loupe Inspector
+// MARK: - On-Demand 640x360 Loupe Inspector (Live 1280x720 Coords + RGB Eyedropper + Optional Crop Box)
 
 struct LoupeInspectorView: View {
     @Bindable var vm: CaptureViewModel
     @Environment(\.colorScheme) private var colorScheme
+
+    @State private var hoverPoint: (x: Int, y: Int)?
+    @State private var hoverRGB: (r: Int, g: Int, b: Int)?
+    @State private var cachedBitmapPath: String = ""
+    @State private var cachedBitmap: NSBitmapImageRep?
+    @State private var copyFeedback: String?
+
+    @State private var cropMode = false
+    @State private var boxX1 = 0
+    @State private var boxY1 = 0
+    @State private var boxX2 = 100
+    @State private var boxY2 = 40
+    @State private var dragStart: CGPoint?
 
     private var theme: StudioTheme { StudioTheme(isDark: colorScheme == .dark) }
 
@@ -963,6 +1024,27 @@ struct LoupeInspectorView: View {
                     Spacer()
 
                     Button {
+                        if !cropMode && task.box.count == 4 {
+                            boxX1 = task.box[0]
+                            boxY1 = task.box[1]
+                            boxX2 = task.box[2]
+                            boxY2 = task.box[3]
+                        }
+                        cropMode.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "crop")
+                            Text("裁剪框")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(cropMode ? theme.accent : theme.surfaceControl, in: RoundedRectangle(cornerRadius: 6))
+                        .foregroundStyle(cropMode ? .white : theme.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
                         Task {
                             vm.closeLoupe()
                             await vm.retakeLast()
@@ -973,7 +1055,7 @@ struct LoupeInspectorView: View {
                             Text("重拍")
                         }
                         .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 6))
                     }
@@ -986,32 +1068,149 @@ struct LoupeInspectorView: View {
                     .keyboardShortcut(.cancelAction)
                 }
 
-                if let img = vm.loadLocalImage(path: cap.loupePath) ?? vm.loadLocalImage(path: cap.rawPath) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .frame(width: 640, height: 360)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(theme.hairlineStrong)
-                        )
-                }
+                // 640x360 exact 0.5x canvas with live 1280x720 pixel sampling & optional crop drag
+                ZStack(alignment: .topLeading) {
+                    let displayPath = cropMode ? cap.rawPath : cap.loupePath
+                    if let img = vm.loadLocalImage(path: displayPath) ?? vm.loadLocalImage(path: cap.rawPath) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 640, height: 360)
+                    }
 
-                HStack {
-                    Text("\(cap.width)×\(cap.height) BGR · \(task.boxLabel)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(theme.textSecondary)
-                    Spacer()
-                    if let warn = cap.quality.warnings.first {
-                        Text(warn.message)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(theme.amber)
-                    } else {
-                        Text("正常 · Y=\(Int(cap.quality.roiMeanLuma))")
+                    // Live crosshair when inspecting coordinates
+                    if !cropMode, let pt = hoverPoint {
+                        let px = CGFloat(pt.x) / 2.0
+                        let py = CGFloat(pt.y) / 2.0
+                        Path { p in
+                            p.move(to: CGPoint(x: px, y: 0))
+                            p.addLine(to: CGPoint(x: px, y: 360))
+                            p.move(to: CGPoint(x: 0, y: py))
+                            p.addLine(to: CGPoint(x: 640, y: py))
+                        }
+                        .stroke(theme.accentText.opacity(0.65), lineWidth: 1)
+                        .allowsHitTesting(false)
+                    }
+
+                    // Interactive crop rectangle overlay
+                    if cropMode {
+                        let rx = CGFloat(min(boxX1, boxX2)) / 2.0
+                        let ry = CGFloat(min(boxY1, boxY2)) / 2.0
+                        let rw = max(2, CGFloat(abs(boxX2 - boxX1)) / 2.0)
+                        let rh = max(2, CGFloat(abs(boxY2 - boxY1)) / 2.0)
+                        Rectangle()
+                            .strokeBorder(theme.emerald, lineWidth: 1.5)
+                            .background(theme.emerald.opacity(0.10))
+                            .frame(width: rw, height: rh)
+                            .offset(x: rx, y: ry)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: 640, height: 360)
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(theme.hairlineStrong)
+                )
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let loc):
+                        let gx = max(0, min(1279, Int((loc.x * 2.0).rounded())))
+                        let gy = max(0, min(719, Int((loc.y * 2.0).rounded())))
+                        hoverPoint = (gx, gy)
+                        hoverRGB = sampleRawRGB(rawPath: cap.rawPath, x: gx, y: gy)
+                    case .ended:
+                        hoverPoint = nil
+                        hoverRGB = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if cropMode {
+                                if dragStart == nil { dragStart = value.startLocation }
+                                let p0 = value.startLocation
+                                let p1 = value.location
+                                let xA = max(0, min(1280, Int((min(p0.x, p1.x) * 2.0).rounded())))
+                                let yA = max(0, min(720, Int((min(p0.y, p1.y) * 2.0).rounded())))
+                                let xB = max(0, min(1280, Int((max(p0.x, p1.x) * 2.0).rounded())))
+                                let yB = max(0, min(720, Int((max(p0.y, p1.y) * 2.0).rounded())))
+                                if xB - xA >= 4 && yB - yA >= 4 {
+                                    boxX1 = xA; boxY1 = yA; boxX2 = xB; boxY2 = yB
+                                }
+                            }
+                        }
+                        .onEnded { value in
+                            dragStart = nil
+                            if !cropMode {
+                                let gx = max(0, min(1279, Int((value.location.x * 2.0).rounded())))
+                                let gy = max(0, min(719, Int((value.location.y * 2.0).rounded())))
+                                let copyRGB = NSEvent.modifierFlags.contains(.option)
+                                if copyRGB, let rgb = sampleRawRGB(rawPath: cap.rawPath, x: gx, y: gy) {
+                                    let s = "(\(rgb.r), \(rgb.g), \(rgb.b))"
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(s, forType: .string)
+                                    copyFeedback = "已复制 RGB \(s)"
+                                } else {
+                                    let s = "(\(gx), \(gy))"
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(s, forType: .string)
+                                    copyFeedback = "已复制坐标 \(s)"
+                                }
+                            }
+                        }
+                )
+
+                // Crop nudge bar when cropMode is active
+                if cropMode {
+                    HStack(spacing: 8) {
+                        CoordStepper(label: "x1", value: $boxX1, range: 0...1279)
+                        CoordStepper(label: "y1", value: $boxY1, range: 0...719)
+                        CoordStepper(label: "x2", value: $boxX2, range: 1...1280)
+                        CoordStepper(label: "y2", value: $boxY2, range: 1...720)
+                        Text("\(max(0, boxX2 - boxX1))×\(max(0, boxY2 - boxY1))")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(theme.emerald)
+                            .foregroundStyle(theme.textMuted)
+                        Spacer()
+                        Button("写入仓库") {
+                            let ordered = [min(boxX1, boxX2), min(boxY1, boxY2), max(boxX1, boxX2), max(boxY1, boxY2)]
+                            Task { await vm.applyCropBox(key: task.key, box: ordered) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(abs(boxX2 - boxX1) < 4 || abs(boxY2 - boxY1) < 4)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        if let pt = hoverPoint, let rgb = hoverRGB {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color(red: Double(rgb.r) / 255.0, green: Double(rgb.g) / 255.0, blue: Double(rgb.b) / 255.0))
+                                .frame(width: 13, height: 13)
+                                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(theme.hairlineStrong))
+                            Text("(\(pt.x), \(pt.y))  RGB(\(rgb.r), \(rgb.g), \(rgb.b))")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                        } else {
+                            Text("\(cap.width)×\(cap.height) BGR · \(task.boxLabel)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(theme.textSecondary)
+                        }
+
+                        Spacer()
+
+                        if let copyFeedback {
+                            Text(copyFeedback)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(theme.accentText)
+                        } else if let warn = cap.quality.warnings.first {
+                            Text(warn.message)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(theme.amber)
+                        } else {
+                            Text("单击复制坐标 · ⌥单击复制 RGB")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(theme.textMuted)
+                        }
                     }
                 }
             } else {
@@ -1023,6 +1222,43 @@ struct LoupeInspectorView: View {
         .padding(14)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
+    }
+
+    private func sampleRawRGB(rawPath: String, x: Int, y: Int) -> (r: Int, g: Int, b: Int)? {
+        if cachedBitmapPath != rawPath || cachedBitmap == nil {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: rawPath)),
+                  let rep = NSBitmapImageRep(data: data) else { return nil }
+            cachedBitmapPath = rawPath
+            cachedBitmap = rep
+        }
+        guard let rep = cachedBitmap, x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh,
+              let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
+        return (
+            r: Int((color.redComponent * 255.0).rounded()),
+            g: Int((color.greenComponent * 255.0).rounded()),
+            b: Int((color.blueComponent * 255.0).rounded())
+        )
+    }
+}
+
+private struct CoordStepper: View {
+    let label: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+            TextField("", value: $value, format: .number)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11, design: .monospaced))
+                .frame(width: 48)
+            Stepper("", value: $value, in: range)
+                .labelsHidden()
+                .controlSize(.mini)
+        }
     }
 }
 

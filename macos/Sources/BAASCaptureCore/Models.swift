@@ -328,8 +328,27 @@ public struct VerifyRow: Codable, Sendable, Equatable, Identifiable {
 public struct GitStatusInfo: Codable, Sendable, Equatable {
     public let isGit: Bool
     public let branch: String
+    public let branches: [String]?
     public let dirtyCount: Int
     public let dirtyFiles: [String]
+}
+
+public struct GitCheckoutResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let branch: String
+    public let output: String?
+}
+
+public struct CropApplyResult: Codable, Sendable, Equatable {
+    public let key: String
+    public let templatePath: String
+    public let box: [Int]
+    public let size: [Int]
+}
+
+public struct CropApplyResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let result: CropApplyResult
 }
 
 public struct HUDStateResponse: Codable, Sendable, Equatable {
@@ -337,6 +356,7 @@ public struct HUDStateResponse: Codable, Sendable, Equatable {
     public let locale: String?
     public let module: String?
     public let gapsOnly: Bool?
+    public let activeKey: String?
     public let note: String?
     public let updatedAt: String?
     public let plansMtime: Double
