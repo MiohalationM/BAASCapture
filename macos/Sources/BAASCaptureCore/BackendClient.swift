@@ -103,6 +103,18 @@ public actor BackendClient {
         )
     }
 
+    public func ensureLoupe(repoRoot: String, locale: String, module: String, key: String) async throws -> LoupeActionResponse {
+        try await post(
+            "loupe",
+            body: [
+                "repo": repoRoot,
+                "locale": locale,
+                "module": module,
+                "key": key
+            ]
+        )
+    }
+
     public func verifyModule(repoRoot: String, locale: String, module: String) async throws -> VerifyReport {
         try await post(
             "verify",

@@ -334,9 +334,9 @@ def get_module_tasks(repo_root: str, locale: str, module_id: str) -> Dict[str, o
                 "title": g.get("title", key),
                 "instruction": g.get(
                     "instruction",
-                    "切换到包含「%s」的稳定画面（1280×720 正常亮度无暗幕），确认位置与参考图一致后按快捷键拍摄。" % key,
+                    "切换到「%s」静态界面，确认位置与参考图对齐后拍摄" % key,
                 ),
-                "caution": g.get("caution", "避开淡入过渡动画与半透明遮罩。"),
+                "caution": g.get("caution", ""),
                 "box": list(box),
                 "audit": audit,
                 "reference": ref,

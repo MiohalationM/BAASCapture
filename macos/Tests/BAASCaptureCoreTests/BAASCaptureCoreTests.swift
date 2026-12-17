@@ -112,4 +112,24 @@ final class BAASCaptureCoreTests: XCTestCase {
         XCTAssertEqual(AppearanceMode.allCases.map(\.rawValue), ["system", "light", "dark"])
         XCTAssertEqual(SurfaceMaterial.allCases.map(\.rawValue), ["solid", "vibrancy"])
     }
+
+    func testModuleGapSummaryNeverShowsZeroMissing() {
+        let mismatchOnly = ModuleSummary(
+            id: "create", displayName: "create", priority: "", prefix: "create",
+            imageRelPath: "create", total: 17, missing: 0, mismatched: 17, underscore: 0, gapCount: 17
+        )
+        XCTAssertEqual(mismatchOnly.gapSummary, "偏 17")
+
+        let underscoreOnly = ModuleSummary(
+            id: "total_assault", displayName: "total_assault", priority: "P0", prefix: "total_assault",
+            imageRelPath: "total_assault", total: 13, missing: 0, mismatched: 0, underscore: 1, gapCount: 1
+        )
+        XCTAssertEqual(underscoreOnly.gapSummary, "命名 1")
+
+        let clean = ModuleSummary(
+            id: "shop", displayName: "shop", priority: "", prefix: "shop",
+            imageRelPath: "shop", total: 10, missing: 0, mismatched: 0, underscore: 0, gapCount: 0
+        )
+        XCTAssertEqual(clean.gapSummary, "")
+    }
 }

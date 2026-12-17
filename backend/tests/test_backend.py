@@ -177,6 +177,26 @@ class BackendTests(unittest.TestCase):
             self.assertEqual(ctrl["seq"], 1)
             self.assertEqual(ctrl["locale"], "Global_ko-kr")
 
+    def test_decode_raw_screencap_12_and_16_byte_headers(self):
+        import struct
+        w, h = 4, 2
+        rgba = np.zeros((h, w, 4), dtype=np.uint8)
+        rgba[0, 0] = [10, 20, 30, 255]  # R=10, G=20, B=30
+        payload = rgba.tobytes()
+
+        hdr12 = struct.pack("<III", w, h, 1)
+        bgr12 = adb_manager.decode_raw_screencap(hdr12 + payload)
+        self.assertIsNotNone(bgr12)
+        self.assertEqual(bgr12.shape, (2, 4, 3))
+        self.assertEqual(tuple(bgr12[0, 0].tolist()), (30, 20, 10))
+
+        hdr16 = struct.pack("<IIII", w, h, 1, 0)
+        bgr16 = adb_manager.decode_raw_screencap(hdr16 + payload)
+        self.assertIsNotNone(bgr16)
+        self.assertEqual(tuple(bgr16[0, 0].tolist()), (30, 20, 10))
+
+        self.assertIsNone(adb_manager.decode_raw_screencap(b"corrupt"))
+
     def test_verify_module_with_baas_real_repo_no_logger_crash(self):
         repo = os.environ.get(
             "BAAS_TEST_REPO",

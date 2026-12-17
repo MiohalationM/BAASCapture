@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import BAASCaptureCore
 
-// MARK: - Device Picker Popover (Emulator-Agnostic)
+// MARK: - Device Selector Popover
 
 struct DeviceSelectorPopover: View {
     @Bindable var vm: CaptureViewModel
@@ -15,7 +15,7 @@ struct DeviceSelectorPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("ADB 设备连接（支持任意模拟器 / 真机）")
+                Text("ADB 设备")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
                 Button {
@@ -23,16 +23,16 @@ struct DeviceSelectorPopover: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 11.5))
+                        .foregroundStyle(theme.textSecondary)
                 }
                 .buttonStyle(.plain)
-                .help("刷新已连接设备")
+                .help("刷新")
             }
 
             if vm.devices.isEmpty {
-                Text("当前无已连接设备。可点击下方自动扫描常见端口，或手动输入任意 host:port 连接。")
+                Text("未发现设备。可扫描本机端口或手动连接。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 4) {
                     ForEach(vm.devices) { dev in
@@ -40,7 +40,7 @@ struct DeviceSelectorPopover: View {
                             Task { await vm.selectDevice(dev.serial) }
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: dev.transport == "usb" ? "cable.connector" : "antenna.radiowaves.left.and.right")
+                                Image(systemName: dev.transport == "usb" ? "cable.connector" : "network")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(dev.serial == vm.selectedSerial ? theme.accentText : theme.textMuted)
                                 VStack(alignment: .leading, spacing: 1) {
@@ -61,10 +61,10 @@ struct DeviceSelectorPopover: View {
                             .padding(.horizontal, 8)
                             .padding(.vertical, 6)
                             .background(
-                                dev.serial == vm.selectedSerial ? theme.accent.opacity(0.15) : theme.surface,
-                                in: RoundedRectangle(cornerRadius: 6)
+                                dev.serial == vm.selectedSerial ? theme.accent.opacity(0.14) : theme.surface,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                             )
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
                         }
                         .buttonStyle(.plain)
                     }
@@ -73,20 +73,27 @@ struct DeviceSelectorPopover: View {
 
             if vm.deviceHealth.connected {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("设备体检")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.textMuted)
-                    Text("分辨率：\(vm.deviceHealth.wmSizeRaw.isEmpty ? "未知" : vm.deviceHealth.wmSizeRaw)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(vm.deviceHealth.resolutionOk ? theme.emerald : theme.amber)
+                    HStack {
+                        Text("分辨率")
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.textMuted)
+                        Spacer()
+                        Text(vm.deviceHealth.wmSizeRaw.isEmpty ? "未知" : vm.deviceHealth.wmSizeRaw)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(vm.deviceHealth.resolutionOk ? theme.emerald : theme.amber)
+                    }
 
-                    if !vm.deviceHealth.pointerLocationOff {
-                        HStack {
-                            Text("pointer_location 已开启（违反采集规范）")
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.crimson)
-                            Spacer()
-                            Button("一键关闭") {
+                    HStack {
+                        Text("pointer_location")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(theme.textMuted)
+                        Spacer()
+                        if vm.deviceHealth.pointerLocationOff {
+                            Text("OFF")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .foregroundStyle(theme.emerald)
+                        } else {
+                            Button("关闭") {
                                 Task { await vm.fixPointerLocation() }
                             }
                             .controlSize(.mini)
@@ -94,15 +101,14 @@ struct DeviceSelectorPopover: View {
                     }
                 }
                 .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
             }
 
-            Divider()
+            Divider().overlay(theme.hairline)
 
             HStack(spacing: 6) {
-                TextField("手动地址 host:port（如 127.0.0.1:5555）", text: $manualAddress)
+                TextField("127.0.0.1:5555", text: $manualAddress)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11.5, design: .monospaced))
                 Button("连接") {
@@ -123,30 +129,31 @@ struct DeviceSelectorPopover: View {
             Button {
                 Task { await vm.refreshDevices(probeLocal: true) }
             } label: {
-                HStack {
+                HStack(spacing: 5) {
                     if vm.isScanningDevices {
                         ProgressView().controlSize(.mini)
                     } else {
                         Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11))
                     }
-                    Text("自动扫描本机常见模拟器端口")
+                    Text("扫描本机端口")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 5)
-                .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
+                .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(vm.isScanningDevices)
         }
         .padding(12)
-        .frame(width: 320)
+        .frame(width: 300)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
     }
 }
 
-// MARK: - Live BAAS 5-Server Audit Hotspots Sheet
+// MARK: - Live BAAS 5-Server Audit Sheet
 
 struct AuditHotspotsSheet: View {
     @Bindable var vm: CaptureViewModel
@@ -157,10 +164,10 @@ struct AuditHotspotsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("BAAS 仓库实时缺口审计")
-                    .font(.system(size: 15, weight: .semibold))
+                Text("模板审计")
+                    .font(.system(size: 14.5, weight: .semibold))
                 Spacer()
-                Button("刷新扫描") {
+                Button("重扫") {
                     Task { await vm.reloadRepoAndSession() }
                 }
                 .controlSize(.small)
@@ -175,24 +182,22 @@ struct AuditHotspotsSheet: View {
                 HStack(spacing: 6) {
                     ForEach(audit.locales, id: \.self) { loc in
                         let c = audit.perLocale[loc]
+                        let missing = c?.missing ?? 0
+                        let mismatched = c?.mismatched ?? 0
                         VStack(alignment: .leading, spacing: 2) {
                             Text(loc)
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            Text("缺 \(c?.missing ?? 0) · 偏 \(c?.mismatched ?? 0)")
+                            Text(summaryText(missing: missing, mismatched: mismatched))
                                 .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle((c?.missing ?? 0) > 0 ? theme.amber : theme.emerald)
+                                .foregroundStyle(missing > 0 ? theme.amber : theme.emerald)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
                     }
                 }
-
-                Text("点击任意缺口项直接切入对应服务器与模块的采集任务：")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(theme.textSecondary)
 
                 ScrollView {
                     LazyVStack(spacing: 4) {
@@ -204,37 +209,36 @@ struct AuditHotspotsSheet: View {
                                     Text(spot.priority)
                                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                         .foregroundStyle(spot.priority == "P0" ? theme.crimson : theme.amber)
-                                        .frame(width: 26)
+                                        .frame(width: 24)
                                     Text(spot.locale)
                                         .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                        .frame(width: 102, alignment: .leading)
+                                        .frame(width: 104, alignment: .leading)
                                     Text(spot.module)
                                         .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(theme.textPrimary)
                                     Spacer()
                                     if spot.missing > 0 {
                                         Text("缺 \(spot.missing)")
-                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(theme.crimson)
                                     }
                                     if spot.underscore > 0 {
-                                        Text("下划线 \(spot.underscore)")
-                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text("命名 \(spot.underscore)")
+                                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                             .foregroundStyle(theme.amber)
                                     }
                                     if spot.mismatched > 0 {
-                                        Text("尺寸偏 \(spot.mismatched)")
-                                            .font(.system(size: 10.5))
+                                        Text("偏 \(spot.mismatched)")
+                                            .font(.system(size: 10.5, design: .monospaced))
                                             .foregroundStyle(theme.textSecondary)
                                     }
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 10))
+                                        .font(.system(size: 9.5))
                                         .foregroundStyle(theme.textMuted)
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+                                .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
                             }
                             .buttonStyle(.plain)
                         }
@@ -242,18 +246,25 @@ struct AuditHotspotsSheet: View {
                     .padding(.trailing, 14)
                 }
             } else {
-                Text("未检测到有效的 BAAS 仓库结构。")
+                Text("未识别到有效的 BAAS 仓库目录")
                     .foregroundStyle(theme.textMuted)
             }
         }
         .padding(16)
-        .frame(width: 560, height: 420)
+        .frame(width: 550, height: 400)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
     }
+
+    private func summaryText(missing: Int, mismatched: Int) -> String {
+        var parts: [String] = []
+        if missing > 0 { parts.append("缺\(missing)") }
+        if mismatched > 0 { parts.append("偏\(mismatched)") }
+        return parts.isEmpty ? "正常" : parts.joined(separator: " ")
+    }
 }
 
-// MARK: - Settings, Appearance, Shortcut Recorder & MCP Sheet
+// MARK: - Settings, Appearance, Hotkeys & MCP Sheet
 
 struct SettingsSheet: View {
     @Bindable var vm: CaptureViewModel
@@ -268,8 +279,8 @@ struct SettingsSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("设置、外观与快捷键")
-                        .font(.system(size: 15, weight: .semibold))
+                    Text("设置")
+                        .font(.system(size: 14.5, weight: .semibold))
                     Spacer()
                     Button("完成") {
                         stopRecording()
@@ -279,14 +290,14 @@ struct SettingsSheet: View {
                     .keyboardShortcut(.cancelAction)
                 }
 
-                // Appearance & Surface Material
+                // Appearance
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("外观与背景材质")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(theme.textSecondary)
+                    Text("外观")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.textMuted)
 
                     HStack {
-                        Text("色彩外观")
+                        Text("色彩")
                             .font(.system(size: 12))
                         Spacer()
                         Picker("", selection: Binding(
@@ -298,11 +309,11 @@ struct SettingsSheet: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 240)
+                        .frame(width: 220)
                     }
 
                     HStack {
-                        Text("窗口材质")
+                        Text("材质")
                             .font(.system(size: 12))
                         Spacer()
                         Picker("", selection: Binding(
@@ -314,35 +325,37 @@ struct SettingsSheet: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 240)
+                        .frame(width: 220)
                     }
 
-                    Toggle("鼠标移开 HUD 时自动微微半透（移回立刻 100% 清晰）", isOn: Binding(
-                        get: { vm.autoDimOnUnfocus },
-                        set: { vm.updateAutoDim($0) }
-                    ))
-                    .font(.system(size: 12))
+                    HStack(spacing: 18) {
+                        Toggle("失焦自动淡化", isOn: Binding(
+                            get: { vm.autoDimOnUnfocus },
+                            set: { vm.updateAutoDim($0) }
+                        ))
+                        .font(.system(size: 12))
 
-                    Toggle("相机机械快门与警示音效", isOn: Binding(
-                        get: { vm.soundEnabled },
-                        set: { val in
-                            vm.soundEnabled = val
-                            vm.savePreferences()
-                        }
-                    ))
-                    .font(.system(size: 12))
+                        Toggle("快门音效", isOn: Binding(
+                            get: { vm.soundEnabled },
+                            set: { val in
+                                vm.soundEnabled = val
+                                vm.savePreferences()
+                            }
+                        ))
+                        .font(.system(size: 12))
+                    }
                 }
 
-                Divider()
+                Divider().overlay(theme.hairline)
 
-                // Global Hotkeys
+                // Hotkeys
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("全局快捷键（免辅助功能权限，模拟器聚焦时直接生效）")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(theme.textSecondary)
+                        Text("全局快捷键")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.textMuted)
                         Spacer()
-                        Button("恢复默认") {
+                        Button("重置") {
                             conflictMessage = nil
                             vm.resetShortcuts()
                         }
@@ -358,13 +371,13 @@ struct SettingsSheet: View {
                                 Button {
                                     startRecording(for: action)
                                 } label: {
-                                    Text(recordingAction == action ? "请按下组合键..." : vm.shortcuts.spec(for: action).displayString)
+                                    Text(recordingAction == action ? "按下组合键…" : vm.shortcuts.spec(for: action).displayString)
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 4)
                                         .background(
-                                            recordingAction == action ? theme.accent : theme.surfaceElevated,
-                                            in: RoundedRectangle(cornerRadius: 6)
+                                            recordingAction == action ? theme.accent : theme.surfaceControl,
+                                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         )
                                         .foregroundStyle(recordingAction == action ? .white : theme.textPrimary)
                                 }
@@ -372,8 +385,8 @@ struct SettingsSheet: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
                         }
                     }
 
@@ -384,26 +397,30 @@ struct SettingsSheet: View {
                     }
                 }
 
-                Divider()
+                Divider().overlay(theme.hairline)
 
-                // Repo, Engine & MCP
+                // Workspace & MCP
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("BAAS 仓库、共享引擎与 MCP 联动")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(theme.textSecondary)
+                        Text("工作区与 MCP")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(theme.textMuted)
                         Spacer()
-                        Button("复制 MCP 配置 JSON") {
+                        Button("复制 MCP 配置") {
                             vm.copyMCPConfigSnippet()
                         }
                         .controlSize(.mini)
                     }
 
                     HStack(spacing: 6) {
-                        TextField("BAAS 仓库路径", text: $vm.repoRoot)
+                        Text("BAAS 仓库")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.textSecondary)
+                            .frame(width: 62, alignment: .leading)
+                        TextField("仓库路径", text: $vm.repoRoot)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
-                        Button("选择目录") {
+                        Button("选择") {
                             let panel = NSOpenPanel()
                             panel.canChooseDirectories = true
                             panel.canChooseFiles = false
@@ -417,10 +434,14 @@ struct SettingsSheet: View {
                     }
 
                     HStack(spacing: 6) {
-                        TextField("Python 路径（留空自动查找带 OpenCV 环境）", text: $vm.pythonPath)
+                        Text("Python")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.textSecondary)
+                            .frame(width: 62, alignment: .leading)
+                        TextField("自动检测", text: $vm.pythonPath)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
-                        Button("重启引擎") {
+                        Button("重启后端") {
                             vm.savePreferences()
                             Task { await vm.start() }
                         }
@@ -428,19 +449,14 @@ struct SettingsSheet: View {
                     }
                 }
 
-                Divider()
+                Divider().overlay(theme.hairline)
 
-                // Compact About & Diagnostics
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(AppBrand.displayName) \(AppBrand.versionDisplay)")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("\(AppBrand.bundleIdentifier) · 仅本机运行，不上传任何数据")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(theme.textMuted)
-                    }
+                    Text("\(AppBrand.displayName) \(AppBrand.versionDisplay) · \(AppBrand.bundleIdentifier)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(theme.textMuted)
                     Spacer()
-                    Button("复制脱敏诊断") {
+                    Button("复制诊断") {
                         vm.copyDiagnosticSummary()
                     }
                     .controlSize(.small)
@@ -448,7 +464,7 @@ struct SettingsSheet: View {
             }
             .padding(16)
         }
-        .frame(width: 500, height: 560)
+        .frame(width: 470, height: 520)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
         .onDisappear { stopRecording() }
@@ -472,11 +488,11 @@ struct SettingsSheet: View {
                 control: flags.contains(.control)
             )
             guard spec.hasModifier else {
-                conflictMessage = "全局快捷键必须至少包含 ⌥ / ⇧ / ⌘ / ⌃ 中的一个修饰键。"
+                conflictMessage = "需至少包含一个修饰键"
                 return nil
             }
             if let existing = vm.shortcuts.conflict(for: spec, excluding: action) {
-                conflictMessage = "该快捷键已被「\(existing.title)」占用。"
+                conflictMessage = "与「\(existing.title)」冲突"
                 return nil
             }
             vm.updateShortcut(spec, for: action)
@@ -494,7 +510,7 @@ struct SettingsSheet: View {
     }
 }
 
-// MARK: - BAAS Real compare_image Verification Sheet
+// MARK: - BAAS Verification Report Sheet
 
 struct VerifyReportSheet: View {
     @Bindable var vm: CaptureViewModel
@@ -508,18 +524,18 @@ struct VerifyReportSheet: View {
                 if let r = vm.verifyReport {
                     Image(systemName: r.passed ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(r.passed ? theme.emerald : theme.amber)
-                    Text(r.passed ? "BAAS 引擎校验全部通过" : "发现 \(r.errorCount) 项待修复")
-                        .font(.system(size: 15, weight: .semibold))
+                    Text(r.passed ? "校验通过" : "\(r.errorCount) 项异常")
+                        .font(.system(size: 14.5, weight: .semibold))
                 } else {
-                    Text("BAAS 校验结果")
-                        .font(.system(size: 15, weight: .semibold))
+                    Text("校验结果")
+                        .font(.system(size: 14.5, weight: .semibold))
                 }
                 Spacer()
                 if let md = vm.verifyReport?.markdownReport {
-                    Button("复制 PR 校验表") {
+                    Button("复制 Markdown") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(md, forType: .string)
-                        vm.showBanner("已复制 Markdown 校验表，可直接贴入 PR 描述", isError: false)
+                        vm.showBanner("已复制 Markdown", isError: false)
                     }
                     .controlSize(.small)
                 }
@@ -543,25 +559,25 @@ struct VerifyReportSheet: View {
                                     .lineLimit(1)
                                 Spacer()
                                 if let pos = row.posScore {
-                                    Text(String(format: "正 %.4f", pos))
+                                    Text(String(format: "%.4f", pos))
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(theme.emerald)
                                 }
                                 if let nk = row.maxNegKey, let ns = row.maxNegScore {
-                                    Text(String(format: "负(%@) %.3f", nk, ns))
+                                    Text(String(format: "neg(%@) %.3f", nk, ns))
                                         .font(.system(size: 10.5, design: .monospaced))
                                         .foregroundStyle(theme.textMuted)
                                 }
                                 if !row.exists {
-                                    Text("未落盘仓库")
+                                    Text("未落盘")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(theme.amber)
                                 }
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.hairline))
+                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
                         }
                     }
                     .padding(.trailing, 14)
@@ -569,7 +585,7 @@ struct VerifyReportSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 560, height: 420)
+        .frame(width: 550, height: 400)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
     }

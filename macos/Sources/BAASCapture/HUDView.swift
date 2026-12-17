@@ -2,68 +2,76 @@ import AppKit
 import SwiftUI
 import BAASCaptureCore
 
-/// Adaptive light/dark design tokens ensuring >= 4.5:1 contrast in both appearances.
+/// Restrained macOS developer-tool palette (adaptive light & dark, >= 4.5:1 text contrast).
 struct StudioTheme {
     let isDark: Bool
 
     var canvas: Color {
-        isDark ? Color(red: 0.075, green: 0.086, blue: 0.110) : Color(red: 0.965, green: 0.969, blue: 0.980)
+        isDark ? Color(red: 0.082, green: 0.090, blue: 0.110) : Color(red: 0.961, green: 0.965, blue: 0.973)
     }
 
     var vibrancyScrim: Color {
-        isDark ? Color(red: 0.075, green: 0.086, blue: 0.110).opacity(0.62) : Color.white.opacity(0.68)
+        isDark ? Color(red: 0.075, green: 0.082, blue: 0.102).opacity(0.64) : Color.white.opacity(0.72)
+    }
+
+    var chromeBar: Color {
+        isDark ? Color(red: 0.106, green: 0.116, blue: 0.141) : Color(red: 0.985, green: 0.987, blue: 0.992)
     }
 
     var surface: Color {
-        isDark ? Color(red: 0.112, green: 0.128, blue: 0.160) : Color.white
+        isDark ? Color(red: 0.118, green: 0.129, blue: 0.157) : Color.white
     }
 
-    var surfaceElevated: Color {
-        isDark ? Color(red: 0.148, green: 0.169, blue: 0.210) : Color(red: 0.925, green: 0.935, blue: 0.955)
+    var surfaceHover: Color {
+        isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.045)
+    }
+
+    var surfaceControl: Color {
+        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055)
     }
 
     var previewWell: Color {
-        isDark ? Color.black.opacity(0.48) : Color(red: 0.12, green: 0.14, blue: 0.18).opacity(0.92)
+        isDark ? Color(red: 0.055, green: 0.060, blue: 0.075) : Color(red: 0.105, green: 0.118, blue: 0.145)
     }
 
     var hairline: Color {
-        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.09)
+        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.075)
     }
 
     var hairlineStrong: Color {
-        isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.16)
+        isDark ? Color.white.opacity(0.15) : Color.black.opacity(0.14)
     }
 
     var accent: Color {
-        isDark ? Color(red: 0.071, green: 0.541, blue: 0.980) : Color(red: 0.043, green: 0.455, blue: 0.878)
+        isDark ? Color(red: 0.090, green: 0.545, blue: 0.980) : Color(red: 0.043, green: 0.443, blue: 0.875)
     }
 
     var accentText: Color {
-        isDark ? Color(red: 0.251, green: 0.761, blue: 0.980) : Color(red: 0.035, green: 0.412, blue: 0.812)
+        isDark ? Color(red: 0.310, green: 0.753, blue: 0.992) : Color(red: 0.031, green: 0.400, blue: 0.808)
     }
 
     var emerald: Color {
-        isDark ? Color(red: 0.165, green: 0.808, blue: 0.412) : Color(red: 0.078, green: 0.541, blue: 0.251)
+        isDark ? Color(red: 0.184, green: 0.808, blue: 0.443) : Color(red: 0.075, green: 0.533, blue: 0.251)
     }
 
     var amber: Color {
-        isDark ? Color(red: 0.969, green: 0.655, blue: 0.118) : Color(red: 0.745, green: 0.420, blue: 0.012)
+        isDark ? Color(red: 0.969, green: 0.655, blue: 0.145) : Color(red: 0.725, green: 0.404, blue: 0.016)
     }
 
     var crimson: Color {
-        isDark ? Color(red: 0.957, green: 0.322, blue: 0.322) : Color(red: 0.784, green: 0.137, blue: 0.165)
+        isDark ? Color(red: 0.957, green: 0.345, blue: 0.345) : Color(red: 0.765, green: 0.145, blue: 0.173)
     }
 
     var textPrimary: Color {
-        isDark ? Color(white: 0.95) : Color(red: 0.086, green: 0.102, blue: 0.133)
+        isDark ? Color(white: 0.945) : Color(red: 0.098, green: 0.110, blue: 0.137)
     }
 
     var textSecondary: Color {
-        isDark ? Color(red: 0.67, green: 0.72, blue: 0.80) : Color(red: 0.29, green: 0.33, blue: 0.40)
+        isDark ? Color(red: 0.65, green: 0.69, blue: 0.76) : Color(red: 0.31, green: 0.35, blue: 0.41)
     }
 
     var textMuted: Color {
-        isDark ? Color(red: 0.50, green: 0.55, blue: 0.63) : Color(red: 0.43, green: 0.47, blue: 0.54)
+        isDark ? Color(red: 0.47, green: 0.51, blue: 0.59) : Color(red: 0.46, green: 0.50, blue: 0.56)
     }
 }
 
@@ -78,7 +86,6 @@ struct HUDRootView: View {
 
     var body: some View {
         ZStack {
-            // Surface backing: crisp solid OR true frosted vibrancy with high-contrast scrim
             if vm.surfaceMaterial == .vibrancy {
                 VisualEffectSurface(material: .hudWindow, blendingMode: .behindWindow)
                     .ignoresSafeArea()
@@ -88,7 +95,7 @@ struct HUDRootView: View {
             }
 
             VStack(spacing: 0) {
-                TopControlHeader(vm: vm, theme: theme)
+                TopChromeBar(vm: vm, theme: theme)
                 Divider().overlay(theme.hairline)
 
                 if let err = vm.backendError {
@@ -109,24 +116,21 @@ struct HUDRootView: View {
                     TaskChecklistSection(vm: vm, theme: theme)
                     Divider().overlay(theme.hairline)
 
-                    BottomActionBar(vm: vm, theme: theme)
+                    BottomFooterBar(vm: vm, theme: theme)
                 }
             }
 
-            // Single authored shutter confirmation flash around perimeter
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(theme.emerald, lineWidth: 2.5)
+                .strokeBorder(theme.emerald, lineWidth: 2)
                 .opacity(flashOpacity)
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(theme.textPrimary)
-        .onHover { inside in
-            vm.setHUDHovered(inside)
-        }
+        .onHover { vm.setHUDHovered($0) }
         .onChange(of: vm.captureFlashToken) { _, _ in
-            flashOpacity = 0.95
-            withAnimation(.easeOut(duration: 0.36)) {
+            flashOpacity = 0.85
+            withAnimation(.easeOut(duration: 0.28)) {
                 flashOpacity = 0
             }
         }
@@ -142,9 +146,9 @@ struct HUDRootView: View {
     }
 }
 
-// MARK: - 1. Top Status, Device Picker & Selectors
+// MARK: - 1. Unified Compact Chrome (2 Clean Rows)
 
-private struct TopControlHeader: View {
+private struct TopChromeBar: View {
     @Bindable var vm: CaptureViewModel
     let theme: StudioTheme
 
@@ -153,208 +157,174 @@ private struct TopControlHeader: View {
         return list.isEmpty ? ["Global_zh-tw", "Global_ko-kr", "Global_en-us", "CN", "JP"] : list
     }
 
+    private var deviceDotColor: Color {
+        if !vm.deviceHealth.connected { return theme.crimson }
+        return vm.allDeviceChecksOk ? theme.emerald : theme.amber
+    }
+
     var body: some View {
-        VStack(spacing: 7) {
-            // Row 1: Title + Progress + Quick Toolbar
+        VStack(spacing: 6) {
+            // Row 1: Quiet macOS Title Bar
             HStack(spacing: 6) {
                 Spacer().frame(width: 24)
 
-                Image(systemName: "camera.aperture")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(theme.accentText)
-
                 Text(AppBrand.displayName)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
 
                 if vm.planSource != nil {
                     Text("MCP")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.accentText)
                         .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(theme.accent.opacity(0.15), in: Capsule())
-                        .help("当前清单含 AI/MCP 动态编排")
+                        .padding(.vertical, 1)
+                        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
 
                 Spacer()
 
                 Text("\(vm.navigator.capturedCount)/\(vm.navigator.totalCount)")
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(vm.navigator.isAllCaptured ? theme.emerald : theme.accentText)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(theme.surfaceElevated, in: Capsule())
+                    .foregroundStyle(vm.navigator.isAllCaptured ? theme.emerald : theme.textSecondary)
 
-                Button {
+                ToolbarIconButton(
+                    theme: theme,
+                    symbol: vm.isMiniMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
+                    help: vm.isMiniMode ? "展开面板" : "迷你条"
+                ) {
                     vm.toggleMiniMode()
-                } label: {
-                    Image(systemName: vm.isMiniMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical")
-                        .font(.system(size: 11.5, weight: .medium))
                 }
-                .buttonStyle(IconPillButtonStyle(theme: theme))
-                .help(vm.isMiniMode ? "展开完整面板" : "折叠为迷你采集条")
 
-                Button {
+                ToolbarIconButton(theme: theme, symbol: "checklist", help: "模板审计") {
                     vm.showAuditSheet = true
-                } label: {
-                    Image(systemName: "checklist")
-                        .font(.system(size: 11.5, weight: .medium))
                 }
-                .buttonStyle(IconPillButtonStyle(theme: theme))
-                .help("BAAS 5 服缺口看板")
 
-                Button {
+                ToolbarIconButton(theme: theme, symbol: "gearshape", help: "设置") {
                     vm.showSettingsSheet = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11.5, weight: .medium))
                 }
-                .buttonStyle(IconPillButtonStyle(theme: theme))
-                .help("外观、快捷键、MCP 与仓库设置")
             }
 
-            // Row 2: Explicit Emulator-Agnostic Device Selector + Health LEDs
-            HStack(spacing: 6) {
+            // Row 2: Unified Context Bar (Device · Locale · Module · Refresh)
+            HStack(spacing: 0) {
                 Button {
                     vm.showDevicePopover.toggle()
                 } label: {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(vm.deviceHealth.connected ? theme.emerald : theme.crimson)
-                            .frame(width: 7, height: 7)
+                            .fill(deviceDotColor)
+                            .frame(width: 6.5, height: 6.5)
                         Text(vm.currentDeviceButtonLabel)
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Text("切换/连接")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(theme.textMuted)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(theme.textMuted)
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 4.5)
-                    .frame(maxWidth: .infinity)
-                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $vm.showDevicePopover, arrowEdge: .bottom) {
                     DeviceSelectorPopover(vm: vm)
                 }
 
-                // Resolution & Pointer quick LEDs
-                HStack(spacing: 5) {
-                    HealthDot(theme: theme, ok: vm.deviceHealth.resolutionOk, label: "720p")
-                    HealthDot(theme: theme, ok: vm.deviceHealth.pointerLocationOff, label: "指针")
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4.5)
-                .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
-                .onTapGesture { vm.showDevicePopover = true }
-            }
+                if !vm.isMiniMode {
+                    Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
 
-            // Row 3: Locale + Module selectors (hidden in Mini Mode)
-            if !vm.isMiniMode {
-                HStack(spacing: 6) {
                     Menu {
                         ForEach(locales, id: \.self) { loc in
                             Button {
                                 Task { await vm.switchLocale(loc) }
                             } label: {
                                 if let counts = vm.auditSummary?.perLocale[loc], counts.missing > 0 {
-                                    Text("\(loc) (缺 \(counts.missing))")
+                                    Text("\(loc)  ·  缺 \(counts.missing)")
                                 } else {
                                     Text(loc)
                                 }
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Text(shortLocale(vm.selectedLocale))
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 11, weight: .medium))
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(theme.textMuted)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+                        .frame(height: 26)
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
+
+                    Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
 
                     Menu {
                         ForEach(vm.modules) { mod in
                             Button {
                                 Task { await vm.switchModule(mod.id) }
                             } label: {
-                                let badge = mod.gapCount > 0 ? " · 缺\(mod.missing)" : ""
-                                Text("\(mod.priority.isEmpty ? "" : "[\(mod.priority)] ")\(mod.id)\(badge)")
+                                let pri = mod.priority.isEmpty ? "" : "[\(mod.priority)] "
+                                let gap = mod.gapSummary.isEmpty ? "" : "  ·  \(mod.gapSummary)"
+                                Text("\(pri)\(mod.id)\(gap)")
                             }
                         }
                     } label: {
                         HStack(spacing: 4) {
                             Text(vm.selectedModule)
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .lineLimit(1)
                             Spacer(minLength: 2)
                             Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(theme.textMuted)
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+                        .frame(height: 26)
+                        .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
+
+                    Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
 
                     Button {
                         Task { await vm.reloadTasks() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(theme.textSecondary)
+                            .frame(width: 26, height: 26)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(IconPillButtonStyle(theme: theme))
-                    .help("刷新清单与 MCP 动态编排")
+                    .buttonStyle(.plain)
+                    .help("刷新清单")
+                } else {
+                    Spacer()
+                    Text("\(shortLocale(vm.selectedLocale)) · \(vm.selectedModule)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(theme.textMuted)
+                        .padding(.trailing, 8)
                 }
             }
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.hairline))
         }
         .padding(.horizontal, 12)
-        .padding(.top, 9)
+        .padding(.top, 8)
         .padding(.bottom, 9)
+        .background(theme.chromeBar.opacity(vm.surfaceMaterial == .vibrancy ? 0.45 : 1.0))
     }
 
     private func shortLocale(_ loc: String) -> String {
         switch loc {
-        case "Global_zh-tw": return "国际·繁中"
-        case "Global_ko-kr": return "国际·韩文"
-        case "Global_en-us": return "国际·英文"
-        case "CN": return "国服 CN"
-        case "JP": return "日服 JP"
+        case "Global_zh-tw": return "繁中"
+        case "Global_ko-kr": return "韩文"
+        case "Global_en-us": return "英文"
+        case "CN": return "CN"
+        case "JP": return "JP"
         default: return loc
-        }
-    }
-}
-
-private struct HealthDot: View {
-    let theme: StudioTheme
-    let ok: Bool
-    let label: String
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Circle()
-                .fill(ok ? theme.emerald : theme.amber)
-                .frame(width: 6, height: 6)
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(ok ? theme.textSecondary : theme.amber)
         }
     }
 }
@@ -370,17 +340,17 @@ private struct MiniMissionStrip: View {
             if let task = vm.navigator.activeTask {
                 HStack(spacing: 6) {
                     Text("#\(task.index)")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.accentText)
                     Text(task.title)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                     Spacer()
-                    CostBadge(theme: theme, cost: task.cost)
+                    CostTag(theme: theme, cost: task.cost)
                 }
 
                 Text(task.instruction)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(theme.textSecondary)
                     .lineLimit(2)
 
@@ -390,40 +360,25 @@ private struct MiniMissionStrip: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "camera.fill")
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                             Text("拍摄")
                                 .font(.system(size: 12, weight: .semibold))
+                            Spacer()
                             KeycapPill(theme: theme, text: vm.shortcuts.spec(for: .capture).displayString, inverted: true)
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
+                        .frame(height: 29)
                         .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
 
-                    Button {
+                    CompactControlButton(theme: theme, symbol: "arrow.counterclockwise", help: "重拍上一张") {
                         Task { await vm.retakeLast() }
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .frame(width: 30, height: 28)
-                            .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7))
                     }
-                    .buttonStyle(.plain)
-                    .help("重拍上一张 (\(vm.shortcuts.spec(for: .retakeLast).displayString))")
-
-                    Button {
+                    CompactControlButton(theme: theme, symbol: "forward.end.fill", help: "跳过") {
                         vm.skipCurrent()
-                    } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.system(size: 10.5))
-                            .frame(width: 30, height: 28)
-                            .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7))
                     }
-                    .buttonStyle(.plain)
-                    .help("跳过 (\(vm.shortcuts.spec(for: .skipNext).displayString))")
                 }
             }
         }
@@ -431,7 +386,7 @@ private struct MiniMissionStrip: View {
     }
 }
 
-// MARK: - 2. Active Mission Section
+// MARK: - 2. Active Mission Stage
 
 private struct MissionFocusSection: View {
     @Bindable var vm: CaptureViewModel
@@ -442,7 +397,7 @@ private struct MissionFocusSection: View {
             if let task = vm.navigator.activeTask {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text("#\(task.index)")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(theme.accentText)
 
                     Text(task.title)
@@ -451,66 +406,71 @@ private struct MissionFocusSection: View {
 
                     Spacer()
 
-                    CostBadge(theme: theme, cost: task.cost)
+                    CostTag(theme: theme, cost: task.cost)
                 }
 
-                Text(task.instruction)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(task.instruction)
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
-                if !task.caution.isEmpty {
-                    HStack(alignment: .top, spacing: 5) {
-                        Image(systemName: task.cost == .cancel ? "exclamationmark.triangle.fill" : "info.circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(task.cost == .cancel ? theme.amber : theme.textMuted)
-                            .padding(.top, 1.5)
-                        Text(task.caution)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(task.cost == .cancel ? theme.amber : theme.textMuted)
-                            .fixedSize(horizontal: false, vertical: true)
+                    if !task.caution.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(theme.amber)
+                            Text(task.caution)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(theme.amber)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
 
-                // 1:1 Reference template strip
-                if let ref = task.reference, let refImg = vm.loadLocalImage(path: ref.path) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("参考样图 · \(ref.locale)")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(theme.textMuted)
-                            Spacer()
-                            Text("\(task.key)  \(task.boxLabel)")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(theme.textMuted)
-                                .lineLimit(1)
-                        }
-
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                // Reference Specimen Well
+                VStack(alignment: .leading, spacing: 4) {
+                    if let ref = task.reference, let refImg = vm.loadLocalImage(path: ref.path) {
+                        ZStack(alignment: .topTrailing) {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(theme.previewWell)
                             Image(nsImage: refImg)
                                 .resizable()
                                 .interpolation(.high)
                                 .aspectRatio(contentMode: .fit)
-                                .frame(maxHeight: 52)
-                                .padding(6)
+                                .frame(maxWidth: .infinity, maxHeight: 48)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                            Text(ref.locale)
+                                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Color.white.opacity(0.65))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                                .padding(4)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 62)
+                        .frame(height: 60)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(theme.hairline)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(theme.hairlineStrong)
                         )
                     }
-                } else {
-                    Text("\(task.key)  \(task.boxLabel)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(theme.textMuted)
+
+                    HStack {
+                        Text(task.key)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.textMuted)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(task.boxLabel)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(theme.textMuted)
+                    }
                 }
 
-                // Action Row
-                HStack(spacing: 8) {
+                // Shutter & Step Controls
+                HStack(spacing: 6) {
                     Button {
                         Task { await vm.captureCurrent() }
                     } label: {
@@ -520,63 +480,51 @@ private struct MissionFocusSection: View {
                                     .controlSize(.small)
                             } else {
                                 Image(systemName: "camera.fill")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .semibold))
                             }
-                            Text(task.isCaptured ? "覆盖重拍此项" : "拍摄当前项")
+                            Text(task.isCaptured ? "重拍" : "拍摄")
                                 .font(.system(size: 12.5, weight: .semibold))
                             Spacer(minLength: 4)
                             KeycapPill(theme: theme, text: vm.shortcuts.spec(for: .capture).displayString, inverted: true)
                         }
                         .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
                         .frame(maxWidth: .infinity)
+                        .frame(height: 31)
                         .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isCapturing)
 
-                    Button {
+                    CompactControlButton(
+                        theme: theme,
+                        symbol: "chevron.left",
+                        help: "上一项 \(vm.shortcuts.spec(for: .previousItem).displayString)"
+                    ) {
                         vm.movePrevious()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 28, height: 31)
-                            .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .help("上一项 (\(vm.shortcuts.spec(for: .previousItem).displayString))")
 
-                    Button {
+                    CompactControlButton(
+                        theme: theme,
+                        symbol: "forward.end.fill",
+                        help: "跳过 \(vm.shortcuts.spec(for: .skipNext).displayString)"
+                    ) {
                         vm.skipCurrent()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("跳过")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 9.5))
-                        }
-                        .padding(.horizontal, 9)
-                        .frame(height: 31)
-                        .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .foregroundStyle(theme.textSecondary)
                     }
-                    .buttonStyle(.plain)
-                    .help("跳过当前项 (\(vm.shortcuts.spec(for: .skipNext).displayString))")
                 }
             } else {
-                Text("当前筛选下没有模板任务")
-                    .font(.system(size: 13))
+                Text("当前筛选无任务")
+                    .font(.system(size: 12.5))
                     .foregroundStyle(theme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 16)
+                    .padding(.vertical, 18)
             }
         }
         .padding(12)
     }
 }
 
-private struct CostBadge: View {
+private struct CostTag: View {
     let theme: StudioTheme
     let cost: CostTier
 
@@ -590,15 +538,15 @@ private struct CostBadge: View {
 
     var body: some View {
         Text(cost.badgeTitle)
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(tint)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(tint.opacity(0.14), in: Capsule())
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
 
-// MARK: - 3. Dual-Layer Instant Review Strip
+// MARK: - 3. Last Capture Review Dock
 
 private struct InstantReviewStrip: View {
     @Bindable var vm: CaptureViewModel
@@ -612,26 +560,22 @@ private struct InstantReviewStrip: View {
         return theme.emerald
     }
 
-    private var statusMessage: String {
+    private var telemetryText: String {
         if let warn = capture.quality.warnings.first {
             return warn.message
         }
-        return "清晰静态帧 · \(capture.width)×\(capture.height) · 亮度 \(Int(capture.quality.roiMeanLuma))"
+        return "\(capture.width)×\(capture.height) · Y=\(Int(capture.quality.roiMeanLuma))"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Image(systemName: capture.quality.isError || capture.quality.isWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(statusColor)
+                Circle()
+                    .fill(statusColor)
+                    .frame(width: 6.5, height: 6.5)
 
-                Text("刚拍完 #\(task.index)")
-                    .font(.system(size: 12, weight: .semibold))
-
-                Text(task.key)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(theme.textMuted)
+                Text("#\(task.index) \(task.key)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .lineLimit(1)
 
                 Spacer()
@@ -641,24 +585,24 @@ private struct InstantReviewStrip: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                         Text("重拍")
                             .font(.system(size: 11, weight: .medium))
                         KeycapPill(theme: theme, text: vm.shortcuts.spec(for: .retakeLast).displayString, inverted: false)
                     }
                     .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.vertical, 2.5)
+                    .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Button {
                     vm.openLoupe(for: task.key)
                 } label: {
                     ZStack(alignment: .bottomLeading) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(theme.previewWell)
                         if let focusImg = vm.loadLocalImage(path: capture.focusPath) {
                             Image(nsImage: focusImg)
@@ -667,65 +611,65 @@ private struct InstantReviewStrip: View {
                                 .aspectRatio(contentMode: .fit)
                                 .padding(3)
                         }
-                        Text("1:1 局部")
-                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("1:1")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Color.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 4))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3.5))
                             .padding(4)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 74)
+                    .frame(height: 70)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(statusColor.opacity(0.6), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(statusColor.opacity(0.55), lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
-                .help("点击打开 640×360 大图检视 (\(vm.shortcuts.spec(for: .toggleLoupe).displayString))")
+                .help("大图检视 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
 
                 Button {
                     vm.openLoupe(for: task.key)
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(Color.black)
                         if let thumbImg = vm.loadLocalImage(path: capture.thumbPath) {
                             Image(nsImage: thumbImg)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(.white)
-                            .padding(4)
-                            .background(Color.black.opacity(0.7), in: Circle())
+                            .padding(3.5)
+                            .background(Color.black.opacity(0.68), in: Circle())
                             .padding(4)
                     }
-                    .frame(width: 128, height: 74)
+                    .frame(width: 124, height: 70)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(theme.hairlineStrong, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
-                .help("打开 640×360 全屏大图 (\(vm.shortcuts.spec(for: .toggleLoupe).displayString))")
+                .help("大图检视 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
             }
 
-            Text(statusMessage)
-                .font(.system(size: 11))
-                .foregroundStyle(capture.quality.warnings.isEmpty ? theme.textSecondary : statusColor)
-                .lineLimit(2)
+            Text(telemetryText)
+                .font(.system(size: 10.5, design: capture.quality.warnings.isEmpty ? .monospaced : .default))
+                .foregroundStyle(capture.quality.warnings.isEmpty ? theme.textMuted : statusColor)
+                .lineLimit(1)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(theme.surface.opacity(theme.isDark ? 0.65 : 0.78))
+        .padding(.vertical, 9)
+        .background(theme.chromeBar.opacity(vm.surfaceMaterial == .vibrancy ? 0.35 : 0.72))
     }
 }
 
-// MARK: - 4. Grouped To-Do Checklist (Scrollbar-Safe Gutter)
+// MARK: - 4. Developer Checklist (Locale-Keyed, Scrollbar-Safe, Hover Actions)
 
 private struct TaskChecklistSection: View {
     @Bindable var vm: CaptureViewModel
@@ -744,12 +688,16 @@ private struct TaskChecklistSection: View {
         return order.map { ($0, dict[$0] ?? []) }
     }
 
+    private var scopeID: String {
+        "\(vm.selectedLocale)/\(vm.selectedModule)"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("采集清单")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(theme.textSecondary)
+                Text("清单")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.textMuted)
 
                 Spacer()
 
@@ -760,7 +708,7 @@ private struct TaskChecklistSection: View {
                         vm.navigator.ensureValidActiveKey()
                     }
                 )) {
-                    Text("只看缺口")
+                    Text("仅缺口")
                         .font(.system(size: 11))
                         .foregroundStyle(theme.textSecondary)
                 }
@@ -769,7 +717,7 @@ private struct TaskChecklistSection: View {
             }
             .padding(.leading, 12)
             .padding(.trailing, 18)
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -778,7 +726,7 @@ private struct TaskChecklistSection: View {
                             let doneCount = items.filter(\.isCaptured).count
                             HStack {
                                 Text(groupName)
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.system(size: 10.5, weight: .semibold))
                                     .foregroundStyle(theme.textMuted)
                                 Spacer()
                                 Text("\(doneCount)/\(items.count)")
@@ -788,10 +736,11 @@ private struct TaskChecklistSection: View {
                             }
                             .padding(.leading, 12)
                             .padding(.trailing, 22)
-                            .padding(.top, 8)
-                            .padding(.bottom, 3)
+                            .padding(.top, 7)
+                            .padding(.bottom, 2)
 
                             ForEach(items) { task in
+                                let rowID = "\(scopeID)/\(task.key)"
                                 TaskChecklistRow(
                                     theme: theme,
                                     task: task,
@@ -801,16 +750,18 @@ private struct TaskChecklistSection: View {
                                     onPreview: { vm.openLoupe(for: task.key) },
                                     onClear: { Task { await vm.clearCapture(key: task.key) } }
                                 )
-                                .id(task.key)
+                                .id(rowID)
                             }
                         }
                     }
+                    // Force fresh row identity when switching locale/module so LazyVStack never reuses stale rows
+                    .id(scopeID)
                     .padding(.bottom, 10)
                 }
                 .onChange(of: vm.navigator.activeKey) { _, newKey in
                     if let newKey {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(newKey, anchor: .center)
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("\(scopeID)/\(newKey)", anchor: .center)
                         }
                     }
                 }
@@ -828,6 +779,8 @@ private struct TaskChecklistRow: View {
     let onPreview: () -> Void
     let onClear: () -> Void
 
+    @State private var isHovered = false
+
     private var statusIcon: (String, Color) {
         if let cap = task.capture {
             if cap.quality.isError { return ("exclamationmark.circle.fill", theme.crimson) }
@@ -836,21 +789,23 @@ private struct TaskChecklistRow: View {
         }
         if isActive { return ("largecircle.fill.circle", theme.accentText) }
         if isSkipped { return ("forward.circle", theme.textMuted) }
-        return ("circle", theme.textMuted)
+        return ("circle", theme.textMuted.opacity(0.75))
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Image(systemName: statusIcon.0)
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(statusIcon.1)
-                .frame(width: 16)
+                .frame(width: 15)
 
             Text("\(task.index).")
                 .font(.system(size: 11, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(theme.textMuted)
-                .frame(width: 20, alignment: .trailing)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: 24, alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(task.title)
@@ -866,7 +821,7 @@ private struct TaskChecklistRow: View {
             Spacer(minLength: 4)
 
             if task.isCaptured {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     Button(action: onPreview) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 10.5))
@@ -875,47 +830,56 @@ private struct TaskChecklistRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("查看已拍原图")
+                    .help("查看大图")
 
                     Button(action: onClear) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(theme.textMuted)
                             .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("清除此项截图")
+                    .help("清除")
                 }
+                .opacity(isHovered || isActive ? 1.0 : 0.45)
             } else if !task.audit.issues.isEmpty {
                 Text(auditShortBadge(task.audit.issues))
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(theme.amber)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
-                    .background(theme.amber.opacity(0.14), in: Capsule())
+                    .background(theme.amber.opacity(0.13), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
         }
-        .padding(.leading, 12)
-        // Reserve 22pt trailing gutter so macOS overlay scrollbars never cover row actions
-        .padding(.trailing, 22)
+        .padding(.leading, 8)
+        .padding(.trailing, 14)
         .padding(.vertical, 5)
-        .background(isActive ? theme.accent.opacity(theme.isDark ? 0.17 : 0.12) : Color.clear)
+        .background(
+            isActive
+                ? theme.accent.opacity(theme.isDark ? 0.16 : 0.11)
+                : (isHovered ? theme.surfaceHover : Color.clear),
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .padding(.leading, 6)
+        // Reserve 16pt outside + 14pt inside = 30pt safe gutter away from macOS overlay scrollbars
+        .padding(.trailing, 16)
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .onTapGesture(perform: onSelect)
     }
 
     private func auditShortBadge(_ issues: [String]) -> String {
-        if issues.contains("missing") { return "缺失" }
-        if issues.contains("underscore_filename") { return "下划线" }
-        if issues.contains("size_mismatch") { return "尺寸偏" }
+        if issues.contains("missing") { return "缺" }
+        if issues.contains("underscore_filename") { return "命名" }
+        if issues.contains("size_mismatch") { return "尺寸" }
         return "待修"
     }
 }
 
-// MARK: - 5. Bottom Status & Handoff Footer
+// MARK: - 5. Quiet Developer Footer
 
-private struct BottomActionBar: View {
+private struct BottomFooterBar: View {
     @Bindable var vm: CaptureViewModel
     let theme: StudioTheme
 
@@ -934,77 +898,42 @@ private struct BottomActionBar: View {
                 }
             }
 
-            if !vm.gitBranch.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(theme.textMuted)
-                    Text(vm.gitBranch)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(theme.textMuted)
-                        .lineLimit(1)
-                    if vm.gitDirtyCount > 0 {
-                        Text("(\(vm.gitDirtyCount) 改动)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(theme.amber)
-                    }
-                    Spacer()
-                }
-            }
-
             HStack(spacing: 6) {
-                Button {
-                    vm.copySessionPath()
-                } label: {
+                if !vm.gitBranch.isEmpty {
                     HStack(spacing: 4) {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11))
-                        Text("复制 Session 路径")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("复制本组无损原图目录给 AI 批量精裁")
-
-                Button {
-                    vm.revealSessionInFinder()
-                } label: {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11.5))
-                        .frame(width: 28, height: 26)
-                        .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("在访达中打开原图目录")
-
-                Spacer()
-
-                Button {
-                    Task { await vm.runVerify() }
-                } label: {
-                    HStack(spacing: 4) {
-                        if vm.isVerifying {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "checkmark.shield")
-                                .font(.system(size: 11))
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(vm.gitBranch)
+                            .font(.system(size: 10, design: .monospaced))
+                            .lineLimit(1)
+                        if vm.gitDirtyCount > 0 {
+                            Text("*\(vm.gitDirtyCount)")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.amber)
                         }
-                        Text("BAAS 校验")
-                            .font(.system(size: 11.5, weight: .medium))
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .foregroundStyle(theme.textMuted)
                 }
-                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                FooterActionButton(theme: theme, symbol: "doc.on.doc", title: "目录") {
+                    vm.copySessionPath()
+                }
+
+                FooterActionButton(theme: theme, symbol: "folder", title: nil) {
+                    vm.revealSessionInFinder()
+                }
+
+                FooterActionButton(theme: theme, symbol: "checkmark.shield", title: vm.isVerifying ? "校验中" : "校验") {
+                    Task { await vm.runVerify() }
+                }
                 .disabled(vm.isVerifying)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
+        .background(theme.chromeBar.opacity(vm.surfaceMaterial == .vibrancy ? 0.45 : 1.0))
     }
 }
 
@@ -1019,14 +948,15 @@ struct LoupeInspectorView: View {
     var body: some View {
         VStack(spacing: 10) {
             if let task = vm.navigator.lastCapturedTask, let cap = task.capture {
-                HStack {
+                HStack(spacing: 8) {
                     Spacer().frame(width: 24)
                     Text("#\(task.index) \(task.title)")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                     Text(task.key)
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(theme.textMuted)
                     Spacer()
+
                     Button {
                         Task {
                             vm.closeLoupe()
@@ -1035,42 +965,37 @@ struct LoupeInspectorView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.counterclockwise")
-                            Text("撤回重拍")
+                            Text("重拍")
                         }
                         .font(.system(size: 11.5, weight: .medium))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 4)
-                        .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
+                        .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
 
-                    Button {
+                    Button("关闭") {
                         vm.closeLoupe()
-                    } label: {
-                        Text("关闭 (Esc)")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(theme.surfaceElevated, in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
+                    .controlSize(.small)
+                    .keyboardShortcut(.cancelAction)
                 }
 
-                if let img = vm.loadLocalImage(path: cap.loupePath) {
+                if let img = vm.loadLocalImage(path: cap.loupePath) ?? vm.loadLocalImage(path: cap.rawPath) {
                     Image(nsImage: img)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(16.0 / 9.0, contentMode: .fit)
                         .frame(width: 640, height: 360)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .strokeBorder(theme.hairlineStrong)
                         )
                 }
 
                 HStack {
-                    Text("原始分辨率 \(cap.width)×\(cap.height) · \(cap.channels)通道 BGR · 目标框 \(task.boxLabel)")
+                    Text("\(cap.width)×\(cap.height) BGR · \(task.boxLabel)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(theme.textSecondary)
                     Spacer()
@@ -1079,13 +1004,13 @@ struct LoupeInspectorView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(theme.amber)
                     } else {
-                        Text("质量体检通过")
-                            .font(.system(size: 11, weight: .medium))
+                        Text("正常 · Y=\(Int(cap.quality.roiMeanLuma))")
+                            .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(theme.emerald)
                     }
                 }
             } else {
-                Text("暂无可检视的截图")
+                Text("暂无截图")
                     .foregroundStyle(theme.textMuted)
                     .frame(width: 640, height: 360)
             }
@@ -1096,7 +1021,79 @@ struct LoupeInspectorView: View {
     }
 }
 
-// MARK: - Helpers
+// MARK: - Reusable Micro-Controls with Proper Hover States
+
+private struct ToolbarIconButton: View {
+    let theme: StudioTheme
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(hovered ? theme.textPrimary : theme.textSecondary)
+                .frame(width: 24, height: 22)
+                .background(hovered ? theme.surfaceHover : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct CompactControlButton: View {
+    let theme: StudioTheme
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(hovered ? theme.textPrimary : theme.textSecondary)
+                .frame(width: 31, height: 31)
+                .background(hovered ? theme.surfaceControl : theme.surface, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.hairline))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct FooterActionButton: View {
+    let theme: StudioTheme
+    let symbol: String
+    let title: String?
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                if let title {
+                    Text(title)
+                        .font(.system(size: 11, weight: .medium))
+                }
+            }
+            .foregroundStyle(hovered ? theme.textPrimary : theme.textSecondary)
+            .padding(.horizontal, title == nil ? 6 : 8)
+            .frame(height: 24)
+            .background(hovered ? theme.surfaceControl : theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
 
 private struct KeycapPill: View {
     let theme: StudioTheme
@@ -1109,28 +1106,10 @@ private struct KeycapPill: View {
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
             .background(
-                inverted ? Color.white.opacity(0.22) : theme.canvas.opacity(0.75),
+                inverted ? Color.white.opacity(0.20) : theme.canvas.opacity(0.8),
                 in: RoundedRectangle(cornerRadius: 4, style: .continuous)
             )
             .foregroundStyle(inverted ? .white : theme.textSecondary)
-    }
-}
-
-private struct IconPillButtonStyle: ButtonStyle {
-    let theme: StudioTheme
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(width: 24, height: 22)
-            .background(
-                configuration.isPressed ? theme.surfaceElevated : theme.surface,
-                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .strokeBorder(theme.hairline)
-            )
-            .foregroundStyle(theme.textSecondary)
     }
 }
 
@@ -1144,14 +1123,14 @@ private struct BackendErrorBanner: View {
             HStack(spacing: 6) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(theme.crimson)
-                Text("本地后端未就绪")
+                Text("后端未就绪")
                     .font(.system(size: 13.5, weight: .semibold))
             }
             Text(error)
                 .font(.system(size: 12))
                 .foregroundStyle(theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("重试启动", action: retry)
+            Button("重试", action: retry)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
         }

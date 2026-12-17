@@ -165,12 +165,16 @@ final class CaptureViewModel {
     var currentDeviceButtonLabel: String {
         if let dev = devices.first(where: { $0.serial == selectedSerial }) {
             let shortSerial = dev.serial.replacingOccurrences(of: "127.0.0.1:", with: ":")
-            return dev.model.isEmpty ? shortSerial : "\(dev.model) \(shortSerial)"
+            return shortSerial
         }
         if !selectedSerial.isEmpty {
             return selectedSerial.replacingOccurrences(of: "127.0.0.1:", with: ":")
         }
-        return "未连接设备"
+        return "未连接"
+    }
+
+    var allDeviceChecksOk: Bool {
+        deviceHealth.connected && deviceHealth.resolutionOk && deviceHealth.pointerLocationOff
     }
 
     func copyMCPConfigSnippet() {
@@ -193,7 +197,7 @@ final class CaptureViewModel {
         """
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(snippet, forType: .string)
-        showBanner("已复制 MCP 接入配置 JSON", isError: false)
+        showBanner("已复制 MCP 配置", isError: false)
     }
 
     func start() async {
@@ -284,7 +288,7 @@ final class CaptureViewModel {
         if state.plansMtime > lastSeenPlansMtime {
             lastSeenPlansMtime = state.plansMtime
             await reloadTasks()
-            showBanner("已自动同步最新 MCP 采集清单", isError: false)
+            showBanner("已同步 MCP 清单", isError: false)
         }
     }
 
@@ -460,17 +464,20 @@ final class CaptureViewModel {
         guard let client else { return }
         guard !isCapturing else { return }
         guard let task = navigator.activeTask else {
-            showBanner("当前列表没有待拍项", isError: false)
+            showBanner("无待拍项", isError: false)
             return
         }
         guard !selectedSerial.isEmpty, deviceHealth.connected else {
             if soundEnabled { SoundFeedback.playWarning() }
-            showBanner("请先连接并选择一台 ADB 设备", isError: true)
+            showBanner("未连接 ADB 设备", isError: true)
             showDevicePopover = true
             return
         }
 
         isCapturing = true
+        // Immediate tactile shutter confirmation on hotkey press (eliminates perceived lag)
+        if soundEnabled { SoundFeedback.playShutter() }
+        captureFlashToken += 1
         defer { isCapturing = false }
 
         do {
@@ -484,7 +491,6 @@ final class CaptureViewModel {
             let cap = resp.capture
             invalidateCachedImages(for: cap)
             navigator.recordCapture(cap)
-            captureFlashToken += 1
             imageVersionToken += 1
 
             if cap.quality.isError || cap.quality.isWarning {
@@ -493,8 +499,7 @@ final class CaptureViewModel {
                     showBanner(first.message, isError: cap.quality.isError)
                 }
             } else {
-                if soundEnabled { SoundFeedback.playShutter() }
-                showBanner("已无损拍摄 #\(task.index) \(task.title)", isError: false)
+                showBanner("#\(task.index) \(task.key)", isError: false)
             }
         } catch {
             if soundEnabled { SoundFeedback.playWarning() }
@@ -505,12 +510,12 @@ final class CaptureViewModel {
     func retakeLast() async {
         guard let client else { return }
         guard let key = navigator.prepareRetakeLast() else {
-            showBanner("还没有可撤回重拍的截图", isError: false)
+            showBanner("无可撤回项", isError: false)
             return
         }
         _ = try? await client.clearCapture(locale: selectedLocale, module: selectedModule, key: key)
         if soundEnabled { SoundFeedback.playStep() }
-        showBanner("已撤回 \(key)，切换到正确画面后按 \(shortcuts.spec(for: .capture).displayString) 重拍", isError: false)
+        showBanner("已撤回 \(key)", isError: false)
     }
 
     func clearCapture(key: String) async {
@@ -532,21 +537,35 @@ final class CaptureViewModel {
     }
 
     func toggleLoupe() {
-        guard navigator.lastCapturedTask != nil else {
-            showBanner("先拍一张后即可预览大图", isError: false)
-            return
+        guard navigator.lastCapturedTask != nil else { return }
+        if showLoupe {
+            closeLoupe()
+        } else {
+            openLoupe(for: nil)
         }
-        showLoupe.toggle()
-        onToggleLoupeWindow?(showLoupe)
     }
 
     func openLoupe(for key: String? = nil) {
         if let key, let match = navigator.tasks.first(where: { $0.key == key && $0.isCaptured }) {
             navigator.lastCapturedKey = match.key
         }
-        guard navigator.lastCapturedTask != nil else { return }
+        guard let target = navigator.lastCapturedTask else { return }
         showLoupe = true
         onToggleLoupeWindow?(true)
+        Task {
+            guard let client else { return }
+            if (try? await client.ensureLoupe(
+                repoRoot: repoRoot,
+                locale: selectedLocale,
+                module: selectedModule,
+                key: target.key
+            )) != nil {
+                if let cap = target.capture {
+                    invalidateCachedImages(for: cap)
+                }
+                imageVersionToken += 1
+            }
+        }
     }
 
     func closeLoupe() {
@@ -574,7 +593,7 @@ final class CaptureViewModel {
         guard !sessionDir.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(sessionDir, forType: .string)
-        showBanner("已复制 Session 目录，可直接发给 AI 批量精裁", isError: false)
+        showBanner("已复制目录", isError: false)
     }
 
     func revealSessionInFinder() {
@@ -594,7 +613,7 @@ final class CaptureViewModel {
         let redacted = DiagnosticRedactor.redact(raw)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(redacted, forType: .string)
-        showBanner("已复制脱敏诊断摘要", isError: false)
+        showBanner("已复制诊断信息", isError: false)
     }
 
     // MARK: - Local Image Loading

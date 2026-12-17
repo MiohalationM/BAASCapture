@@ -225,8 +225,23 @@ class AppContext:
         self.default_repo = os.path.abspath(default_repo) if default_repo else ""
         self.store = SessionStore(sessions_root)
         self.allowed_image_roots = [os.path.abspath(sessions_root)]
+        self.last_small_frames: Dict[str, Any] = {}
+        self.ref_luma_cache: Dict[str, float] = {}
         if self.default_repo:
             self.register_repo(self.default_repo)
+
+    def get_ref_luma(self, ref_path: Optional[str]) -> Optional[float]:
+        if not ref_path or not os.path.isfile(ref_path):
+            return None
+        cached = self.ref_luma_cache.get(ref_path)
+        if cached is not None:
+            return cached
+        im = cv2.imread(ref_path, cv2.IMREAD_COLOR)
+        if im is None or im.size == 0:
+            return None
+        luma = float(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).mean())
+        self.ref_luma_cache[ref_path] = luma
+        return luma
 
     def register_repo(self, repo_root: str) -> str:
         abs_root = os.path.abspath(os.path.expanduser(repo_root))
@@ -442,40 +457,43 @@ def make_handler(ctx: AppContext):
                     module_id = str(body.get("module", "total_assault"))
                     key = str(body.get("key", ""))
                     if not serial:
-                        self._send_json(400, {"error": "请先选择或连接一台 ADB 设备。"})
+                        self._send_json(400, {"error": "未选择 ADB 设备"})
                         return
                     if not key:
-                        self._send_json(400, {"error": "Missing template key."})
+                        self._send_json(400, {"error": "缺少模板 key"})
                         return
 
                     mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
                     task = next((t for t in mod_data["tasks"] if t["key"] == key), None)
                     if task is None:
-                        self._send_json(404, {"error": "Key not found in module: " + key})
+                        self._send_json(404, {"error": "未找到模板 key: " + key})
                         return
 
                     sess_dir = ctx.store.session_dir(locale, module_id)
                     sess_meta = ctx.store.load_meta(locale, module_id)
+                    sess_cache_key = "%s::%s" % (locale, module_id)
 
-                    # Load previous shot for duplicate detection
-                    prev_img = None
-                    prev_key = sess_meta.get("lastCapturedKey")
-                    if prev_key and prev_key != key:
-                        prev_cap = sess_meta.get("captures", {}).get(prev_key)
-                        if prev_cap and os.path.isfile(prev_cap.get("rawPath", "")):
-                            prev_img = cv2.imread(prev_cap["rawPath"], cv2.IMREAD_COLOR)
+                    prev_small = ctx.last_small_frames.get(sess_cache_key)
+                    if sess_meta.get("lastCapturedKey") == key:
+                        prev_small = None
 
                     img = adb_manager.capture_lossless_bgr(serial)
                     raw_path = os.path.join(sess_dir, "raw", safe_segment(key) + ".png")
-                    cv2.imwrite(raw_path, img, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+                    # Lossless PNG level 1 (~28ms vs ~160ms at level 6, bit-for-bit identical pixels)
+                    cv2.imwrite(raw_path, img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
                     box: Tuple[int, int, int, int] = tuple(task["box"])
                     ref_path = task["reference"]["path"] if task.get("reference") else None
+                    ref_luma = ctx.get_ref_luma(ref_path)
                     quality = image_ops.evaluate_capture_quality(
-                        img, box, ref_path=ref_path, prev_img=prev_img
+                        img, box, ref_luma=ref_luma, prev_small=prev_small
                     )
+                    ctx.last_small_frames[sess_cache_key] = cv2.resize(
+                        img, (160, 90), interpolation=cv2.INTER_AREA
+                    )
+                    # Render focus + thumb synchronously (<6ms); defer 1280x720 loupe to /loupe on demand
                     previews = image_ops.render_preview_artifacts(
-                        img, box, os.path.join(sess_dir, "preview"), safe_segment(key)
+                        img, box, os.path.join(sess_dir, "preview"), safe_segment(key), render_loupe=False
                     )
 
                     capture_record = {
@@ -495,6 +513,26 @@ def make_handler(ctx: AppContext):
                     ctx.store.save_meta(locale, module_id, sess_meta)
 
                     self._send_json(200, {"ok": True, "capture": capture_record})
+                    return
+
+                if route == "/loupe":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    locale = str(body.get("locale", "Global_zh-tw"))
+                    module_id = str(body.get("module", "total_assault"))
+                    key = str(body.get("key", ""))
+                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
+                    task = next((t for t in mod_data["tasks"] if t["key"] == key), None)
+                    if task is None:
+                        self._send_json(404, {"error": "未找到模板 key: " + key})
+                        return
+                    cap = ctx.store.load_meta(locale, module_id).get("captures", {}).get(key)
+                    if not cap or not os.path.isfile(cap.get("rawPath", "")):
+                        self._send_json(404, {"error": "未找到已拍原图: " + key})
+                        return
+                    loupe_path = image_ops.ensure_loupe_artifact(
+                        cap["rawPath"], cap["loupePath"], tuple(task["box"]), key
+                    )
+                    self._send_json(200, {"ok": True, "loupePath": loupe_path})
                     return
 
                 if route == "/capture/clear":

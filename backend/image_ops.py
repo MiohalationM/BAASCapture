@@ -11,20 +11,21 @@ import numpy as np
 def evaluate_capture_quality(
     img: np.ndarray,
     box: Tuple[int, int, int, int],
+    ref_luma: Optional[float] = None,
+    prev_small: Optional[np.ndarray] = None,
     ref_path: Optional[str] = None,
     prev_img: Optional[np.ndarray] = None,
 ) -> Dict[str, object]:
     """Run fast deterministic quality checks on a freshly captured 1280x720 BGR frame."""
     warnings: List[Dict[str, str]] = []
     h, w = img.shape[:2]
-    channels = img.shape[2] if img.ndim == 3 else 1
 
     if (h, w) != (720, 1280):
         warnings.append(
             {
                 "code": "wrong_resolution",
                 "severity": "error",
-                "message": "截屏分辨率为 %dx%d，必须处于横屏 1280×720 游戏画面。" % (w, h),
+                "message": "分辨率 %dx%d，需横屏 1280×720" % (w, h),
             }
         )
         return {
@@ -44,13 +45,12 @@ def evaluate_capture_quality(
     roi_luma = float(np.mean(roi_gray))
     roi_std = float(np.std(roi_gray))
 
-    # 1. Near-black / fade transition check
     if roi_luma < 38.0:
         warnings.append(
             {
                 "code": "too_dark",
                 "severity": "warning",
-                "message": "目标区域偏暗（亮度 %.0f），疑似抓到过渡黑幕，建议重拍。" % roi_luma,
+                "message": "目标区偏暗 (Y=%.0f)，疑似过渡暗幕" % roi_luma,
             }
         )
     elif roi_std < 6.0:
@@ -58,38 +58,36 @@ def evaluate_capture_quality(
             {
                 "code": "low_contrast",
                 "severity": "warning",
-                "message": "目标区域几乎纯色无文字特征（方差 %.1f），请核对是否拍错界面。" % roi_std,
+                "message": "目标区方差过低 (%.1f)，可能拍错页面" % roi_std,
             }
         )
 
-    # 2. Compare brightness against reference locale template (detects semi-transparent modal dimming!)
-    if ref_path and os.path.isfile(ref_path):
+    if ref_luma is None and ref_path and os.path.isfile(ref_path):
         ref_im = cv2.imread(ref_path, cv2.IMREAD_COLOR)
         if ref_im is not None and ref_im.size > 0:
             ref_luma = float(np.mean(cv2.cvtColor(ref_im, cv2.COLOR_BGR2GRAY)))
-            if ref_luma > 90.0 and roi_luma < ref_luma * 0.62:
-                warnings.append(
-                    {
-                        "code": "dim_overlay",
-                        "severity": "warning",
-                        "message": "目标区明显暗于参考模板（%.0f vs %.0f），可能存在弹窗暗幕遮罩。"
-                        % (roi_luma, ref_luma),
-                    }
-                )
+    if ref_luma is not None and ref_luma > 90.0 and roi_luma < ref_luma * 0.62:
+        warnings.append(
+            {
+                "code": "dim_overlay",
+                "severity": "warning",
+                "message": "亮度低于参考 (%.0f vs %.0f)，疑似弹窗遮罩" % (roi_luma, ref_luma),
+            }
+        )
 
-    # 3. Duplicate frame detection vs previous shot in this session
     dup_score = 0.0
-    if prev_img is not None and prev_img.shape == img.shape:
-        small_cur = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
-        small_prev = cv2.resize(prev_img, (160, 90), interpolation=cv2.INTER_AREA)
-        mad = float(np.mean(np.abs(small_cur.astype(np.float32) - small_prev.astype(np.float32))))
+    small_cur = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
+    if prev_small is None and prev_img is not None and prev_img.shape == img.shape:
+        prev_small = cv2.resize(prev_img, (160, 90), interpolation=cv2.INTER_AREA)
+    if prev_small is not None and prev_small.shape == small_cur.shape:
+        mad = float(np.mean(np.abs(small_cur.astype(np.float32) - prev_small.astype(np.float32))))
         dup_score = max(0.0, 1.0 - mad / 255.0)
         if mad < 1.2:
             warnings.append(
                 {
                     "code": "duplicate_frame",
                     "severity": "warning",
-                    "message": "与上一张截图几乎完全一致，可能忘了切换界面或误触连拍。",
+                    "message": "与上一帧几乎相同",
                 }
             )
 
@@ -113,8 +111,9 @@ def render_preview_artifacts(
     box: Tuple[int, int, int, int],
     preview_dir: str,
     key: str,
+    render_loupe: bool = False,
 ) -> Dict[str, str]:
-    """Generate 3 crisp preview assets: 1:1 local focus crop, annotated full thumbnail, and loupe view."""
+    """Generate fast preview thumbnails synchronously; loupe is rendered on-demand to keep capture <150ms."""
     os.makedirs(preview_dir, exist_ok=True)
     h, w = img.shape[:2]
     x1, y1, x2, y2 = box
@@ -123,7 +122,7 @@ def render_preview_artifacts(
     x2 = max(x1 + 1, min(w, x2))
     y2 = max(y1 + 1, min(h, y2))
 
-    # 1. Focus crop: 1:1 original pixels around target box (+24px context) with crisp cyan frame
+    # 1. Focus crop: 1:1 original pixels around target box (+28/+18px context)
     pad_x, pad_y = 28, 18
     fx1 = max(0, x1 - pad_x)
     fy1 = max(0, y1 - pad_y)
@@ -132,30 +131,52 @@ def render_preview_artifacts(
     focus = img[fy1:fy2, fx1:fx2].copy()
     cv2.rectangle(focus, (x1 - fx1, y1 - fy1), (x2 - fx1 - 1, y2 - fy1 - 1), (250, 185, 18), 1)
     focus_path = os.path.join(preview_dir, key + "_focus.png")
-    cv2.imwrite(focus_path, focus, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    cv2.imwrite(focus_path, focus, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
-    # 2. Full thumbnail (320x180 for Retina 160x90 display) with bright green target box
-    annotated = img.copy()
-    cv2.rectangle(annotated, (x1, y1), (x2, y2), (94, 214, 52), 4)
-    thumb = cv2.resize(annotated, (320, 180), interpolation=cv2.INTER_AREA)
+    # 2. Full thumbnail (320x180 for Retina display) — draw rectangle AFTER downscale to avoid copying full 1280x720!
+    thumb = cv2.resize(img, (320, 180), interpolation=cv2.INTER_AREA)
+    cv2.rectangle(thumb, (x1 // 4, y1 // 4), (x2 // 4, y2 // 4), (94, 214, 52), 2)
     thumb_path = os.path.join(preview_dir, key + "_thumb.png")
-    cv2.imwrite(thumb_path, thumb, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    cv2.imwrite(thumb_path, thumb, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
-    # 3. Loupe image (full 1280x720 with thin green guide + coordinates for on-demand 640x360 @2x inspection)
-    loupe = img.copy()
-    cv2.rectangle(loupe, (x1, y1), (x2, y2), (94, 214, 52), 2)
-    label = "%s (%d, %d, %d, %d)" % (key, x1, y1, x2, y2)
-    label_y = y1 - 8 if y1 > 28 else min(h - 10, y2 + 22)
-    cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
-    cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (94, 214, 52), 1, cv2.LINE_AA)
     loupe_path = os.path.join(preview_dir, key + "_loupe.png")
-    cv2.imwrite(loupe_path, loupe, [cv2.IMWRITE_PNG_COMPRESSION, 4])
+    if render_loupe:
+        render_loupe_from_array(img, box, loupe_path, key)
 
     return {
         "focusPath": focus_path,
         "thumbPath": thumb_path,
         "loupePath": loupe_path,
     }
+
+
+def render_loupe_from_array(
+    img: np.ndarray,
+    box: Tuple[int, int, int, int],
+    loupe_path: str,
+    key: str,
+) -> str:
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = box
+    loupe = img.copy()
+    cv2.rectangle(loupe, (x1, y1), (x2, y2), (94, 214, 52), 2)
+    label = "%s (%d, %d, %d, %d)" % (key, x1, y1, x2, y2)
+    label_y = y1 - 8 if y1 > 28 else min(h - 10, y2 + 22)
+    cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (94, 214, 52), 1, cv2.LINE_AA)
+    cv2.imwrite(loupe_path, loupe, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    return loupe_path
+
+
+def ensure_loupe_artifact(raw_path: str, loupe_path: str, box: Tuple[int, int, int, int], key: str) -> str:
+    """Lazily build the annotated loupe PNG only when the user actually opens Loupe."""
+    if os.path.isfile(loupe_path) and os.path.isfile(raw_path):
+        if os.path.getmtime(loupe_path) >= os.path.getmtime(raw_path):
+            return loupe_path
+    img = cv2.imread(raw_path, cv2.IMREAD_COLOR)
+    if img is None:
+        raise FileNotFoundError("Raw capture missing: %s" % raw_path)
+    return render_loupe_from_array(img, box, loupe_path, key)
 
 
 def suggest_tight_box(

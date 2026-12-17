@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
@@ -270,18 +271,43 @@ def disable_pointer_location(serial: str) -> Dict[str, object]:
     return {"ok": rc == 0, "message": err or out or "pointer_location set to 0"}
 
 
+def decode_raw_screencap(raw_bytes: bytes) -> Optional[np.ndarray]:
+    """Decode uncompressed `adb exec-out screencap` RGBA framebuffer (API <26 12B or >=26 16B header)."""
+    if len(raw_bytes) < 16:
+        return None
+    w, h, fmt = struct.unpack("<III", raw_bytes[:12])
+    if w <= 0 or h <= 0 or w > 8192 or h > 8192:
+        return None
+    # Format 1 = PIXEL_FORMAT_RGBA_8888 (4 bytes/pixel)
+    expected = w * h * 4
+    header_len = len(raw_bytes) - expected
+    if fmt != 1 or header_len not in (12, 16):
+        return None
+    rgba = np.frombuffer(raw_bytes, dtype=np.uint8, offset=header_len, count=expected).reshape((h, w, 4))
+    return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+
+
 def capture_lossless_bgr(serial: str) -> np.ndarray:
-    """Capture a lossless 3-channel BGR frame via `adb exec-out screencap -p`."""
+    """Capture a lossless 3-channel BGR frame (fast raw framebuffer first, PNG fallback)."""
     adb = find_adb_binary()
-    rc, raw_bytes, err = _run(
+
+    # Fast path: uncompressed raw framebuffer skips slow Android-side PNG zlib compression (~3-4x faster)
+    rc, raw_bytes, _ = _run([adb, "-s", serial, "exec-out", "screencap"], timeout=6.0, binary=True)
+    if rc == 0 and raw_bytes:
+        decoded = decode_raw_screencap(raw_bytes)
+        if decoded is not None:
+            return decoded
+
+    # Fallback path: lossless PNG stream via `screencap -p`
+    rc, png_bytes, err = _run(
         [adb, "-s", serial, "exec-out", "screencap", "-p"],
         timeout=8.0,
         binary=True,
     )
-    if rc != 0 or not raw_bytes:
+    if rc != 0 or not png_bytes:
         raise RuntimeError("ADB screencap failed: %s" % (err or "empty output"))
 
-    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    arr = np.frombuffer(png_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise RuntimeError("Failed to decode lossless PNG from ADB screencap.")

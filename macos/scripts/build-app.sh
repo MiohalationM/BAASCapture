@@ -8,8 +8,8 @@ ROOT_DIR="$(cd "$MACOS_DIR/.." && pwd)"
 APP_NAME="BAAS Capture"
 EXEC_NAME="BAASCapture"
 BUNDLE_ID="io.github.miohalationm.baascapture"
-VERSION="${VERSION:-0.3.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-3}"
+VERSION="${VERSION:-0.4.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-4}"
 
 echo "==> Running Swift unit tests..."
 (cd "$MACOS_DIR" && swift test)

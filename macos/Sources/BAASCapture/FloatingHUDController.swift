@@ -142,7 +142,7 @@ final class FloatingHUDController {
             if frame.height > 260 {
                 savedExpandedHeight = frame.height
             }
-            let miniHeight: CGFloat = 210
+            let miniHeight: CGFloat = 184
             frame.size.height = miniHeight
             frame.origin.y = topY - miniHeight
         } else {

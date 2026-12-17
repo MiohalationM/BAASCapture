@@ -98,6 +98,38 @@ public struct ModuleSummary: Codable, Sendable, Equatable, Identifiable {
     public let mismatched: Int
     public let underscore: Int
     public let gapCount: Int
+
+    public init(
+        id: String,
+        displayName: String,
+        priority: String,
+        prefix: String,
+        imageRelPath: String,
+        total: Int,
+        missing: Int,
+        mismatched: Int,
+        underscore: Int,
+        gapCount: Int
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.priority = priority
+        self.prefix = prefix
+        self.imageRelPath = imageRelPath
+        self.total = total
+        self.missing = missing
+        self.mismatched = mismatched
+        self.underscore = underscore
+        self.gapCount = gapCount
+    }
+
+    public var gapSummary: String {
+        var parts: [String] = []
+        if missing > 0 { parts.append("缺 \(missing)") }
+        if mismatched > 0 { parts.append("偏 \(mismatched)") }
+        if underscore > 0 { parts.append("命名 \(underscore)") }
+        return parts.joined(separator: " · ")
+    }
 }
 
 public struct ModuleListResponse: Codable, Sendable, Equatable {
@@ -164,8 +196,8 @@ public enum CostTier: String, Codable, Sendable, Equatable {
     public var badgeTitle: String {
         switch self {
         case .free: return "零消耗"
-        case .cancel: return "拍完点取消"
-        case .daily: return "日常顺手"
+        case .cancel: return "点取消"
+        case .daily: return "出票"
         }
     }
 }
@@ -245,8 +277,8 @@ public enum SurfaceMaterial: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var title: String {
         switch self {
-        case .solid: return "实色（最清晰）"
-        case .vibrancy: return "原生毛玻璃"
+        case .solid: return "实色"
+        case .vibrancy: return "毛玻璃"
         }
     }
 }
@@ -270,6 +302,11 @@ public struct SessionTasksResponse: Codable, Sendable, Equatable {
 public struct CaptureActionResponse: Codable, Sendable, Equatable {
     public let ok: Bool
     public let capture: CaptureRecord
+}
+
+public struct LoupeActionResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let loupePath: String
 }
 
 public struct VerifyRow: Codable, Sendable, Equatable, Identifiable {

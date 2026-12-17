@@ -1,191 +1,191 @@
 {
   "total_assault": {
-    "displayName": "总力战 (Total Assault)",
+    "displayName": "总力战",
     "priority": "P0",
     "items": {
       "menu": {
         "order": 1,
-        "group": "A · 零消耗（菜单与模拟战）",
+        "group": "零消耗",
         "cost": "free",
-        "title": "总力战主界面",
-        "instruction": "进入总力战大厅，等左上角标题与 ? 图标完全稳定后按快捷键。",
-        "caution": "不要带暗幕或正在切换动画。"
+        "title": "总力战大厅",
+        "instruction": "进入总力战大厅，左上角标题与 ? 稳定后拍摄",
+        "caution": ""
       },
       "total-assault-info": {
         "order": 2,
-        "group": "A · 零消耗（菜单与模拟战）",
+        "group": "零消耗",
         "cost": "free",
         "title": "总力战信息弹窗",
-        "instruction": "点击主界面左侧「总力战信息 / 奖励」按钮，等弹窗标题完全显示后拍摄。",
-        "caution": "拍完直接关闭弹窗即可。"
+        "instruction": "点左侧信息/奖励按钮，标题稳定后拍摄",
+        "caution": ""
       },
       "room-info": {
         "order": 3,
-        "group": "A · 零消耗（菜单与模拟战）",
+        "group": "零消耗",
         "cost": "free",
-        "title": "Boss 难度房间信息",
-        "instruction": "点击右侧任意一个 Boss 难度，打开房间详细信息弹窗后拍摄。",
-        "caution": "确认顶部居中标题清晰无遮罩。"
+        "title": "难度房间信息",
+        "instruction": "点任意 Boss 难度打开房间信息弹窗",
+        "caution": ""
       },
       "edit-force": {
         "order": 4,
-        "group": "A · 零消耗（菜单与模拟战）",
+        "group": "零消耗",
         "cost": "free",
-        "title": "总力战编队界面",
-        "instruction": "在房间弹窗点击【模拟战】进入编队界面，等左上角编队标题与 ? 稳定后拍摄。",
-        "caution": "务必走模拟战入口，零票消耗。"
+        "title": "编队界面",
+        "instruction": "点模拟战进入编队界面",
+        "caution": ""
       },
       "enter-fight-without-further-editing-notice": {
         "order": 5,
-        "group": "A · 零消耗（菜单与模拟战）",
+        "group": "零消耗",
         "cost": "cancel",
-        "title": "空位直接入场确认弹窗",
-        "instruction": "编队中至少留 1 个空位并点击入场，弹出「还有可编入学员」确认框后拍摄。",
-        "caution": "拍完点击【取消】即可。"
+        "title": "空位入场提示",
+        "instruction": "编队留空位点入场触发提示框",
+        "caution": "拍完点取消"
       },
       "battle-win-confirm": {
         "order": 6,
-        "group": "A · 零消耗（菜单与模拟战）",
+        "group": "零消耗",
         "cost": "free",
-        "title": "模拟战胜利确认按钮",
-        "instruction": "用【模拟战】打赢 Normal 难度，停在结算画面右下角蓝色「确认」按钮出现时拍摄。",
-        "caution": "等结算动画播完、按钮高亮稳定后再拍。"
-      },
-      "use-ticket-notice": {
-        "order": 7,
-        "group": "A · 零消耗（菜单与模拟战）",
-        "cost": "cancel",
-        "title": "消耗挑战券入场确认弹窗",
-        "instruction": "回到房间界面点一次【正式入场】，弹出「是否使用挑战券」提示后立刻拍摄。",
-        "caution": "拍完立刻点【取消】，绝对不扣票！"
-      },
-      "win-reward-confirm": {
-        "order": 8,
-        "group": "B · 日常顺手（随今日正式出票拍摄）",
-        "cost": "daily",
-        "title": "正式通关领奖确认按钮",
-        "instruction": "正常打完一场正式总力战，领奖弹窗底部出现黄色「确认」按钮时拍摄。",
-        "caution": "顺手结合日常拍，不要额外浪费票。"
-      },
-      "total-assault-result": {
-        "order": 9,
-        "group": "B · 日常顺手（随今日正式出票拍摄）",
-        "cost": "daily",
-        "title": "总力战结果结算横幅",
-        "instruction": "正式总力战通关结算页，顶部居中「总力战结果」横幅完整出现时拍摄。",
-        "caution": "此项常紧跟领奖弹窗出现，提前做好按快捷键准备。"
+        "title": "胜利确认按钮",
+        "instruction": "模拟战通关 Normal，右下蓝色确认稳定后拍摄",
+        "caution": ""
       },
       "battle-lost-confirm": {
-        "order": 10,
-        "group": "B · 日常顺手（随今日正式出票拍摄）",
+        "order": 7,
+        "group": "零消耗",
+        "cost": "free",
+        "title": "战败界面",
+        "instruction": "模拟战或实战战败，底部双按钮完整显示后拍摄",
+        "caution": ""
+      },
+      "use-ticket-notice": {
+        "order": 8,
+        "group": "零消耗",
+        "cost": "cancel",
+        "title": "消耗票券提示",
+        "instruction": "有票时点正式入场触发扣票确认弹窗",
+        "caution": "拍完点取消，不扣票"
+      },
+      "win-reward-confirm": {
+        "order": 9,
+        "group": "日常出票",
         "cost": "daily",
-        "title": "正式战败 / 超时居中确认按钮",
-        "instruction": "在正式总力战中第 1 队阵亡或超时（不要在模拟战拍！），底部居中出现单个黄色「确认」按钮时拍摄。",
-        "caution": "模拟战多了蓝色重开按钮会把黄色确认挤偏，务必在正式战败界面拍。"
+        "title": "通关领奖界面",
+        "instruction": "正式总力战通关后，底部奖励确认按钮出现时拍摄",
+        "caution": ""
+      },
+      "total-assault-result": {
+        "order": 10,
+        "group": "日常出票",
+        "cost": "daily",
+        "title": "总力战结果横幅",
+        "instruction": "正式通关结算页顶部结果横幅出现时拍摄",
+        "caution": ""
       },
       "give-up-notice": {
         "order": 11,
-        "group": "B · 日常顺手（随今日正式出票拍摄）",
+        "group": "日常出票",
         "cost": "cancel",
-        "title": "放弃未完成房间确认弹窗",
-        "instruction": "存在未完成的正式总力战房间时，在房间信息点「放弃」弹出二次确认框后拍摄。",
-        "caution": "拍完立刻点【取消】，别真的放弃进度！"
+        "title": "放弃房间弹窗",
+        "instruction": "未完成正式房间内点放弃触发确认框",
+        "caution": "拍完点取消"
       },
       "inadequate-ticket": {
         "order": 12,
-        "group": "B · 日常顺手（随今日正式出票拍摄）",
+        "group": "日常出票",
         "cost": "free",
-        "title": "挑战券不足提示弹窗",
-        "instruction": "今日日常票全部用光（剩余 0 张）后，再点一次入场或扫荡触发不足弹窗后拍摄。",
-        "caution": "剩余 0 票时零消耗触发。"
+        "title": "票券不足弹窗",
+        "instruction": "剩余 0 票时点入场或扫荡触发提示",
+        "caution": ""
       },
       "reach-season-highest-record": {
         "order": 13,
-        "group": "B · 日常顺手（随今日正式出票拍摄）",
+        "group": "日常出票",
         "cost": "daily",
-        "title": "达成赛季最高纪录横幅",
-        "instruction": "本赛季首通或刷新最高分时，结算页弹出「达成赛季最高纪录」横幅立刻拍摄。",
-        "caution": "仅首次通关或打更高难度/更快通关破纪录时触发。"
+        "title": "赛季最高纪录横幅",
+        "instruction": "首通或刷新最高分时结算横幅出现即拍",
+        "caution": ""
       }
     }
   },
   "final_restriction_rls": {
-    "displayName": "制约解除决战 (Final Restriction)",
+    "displayName": "制约解除决战",
     "priority": "P1",
     "items": {
       "state-close": {
         "order": 1,
-        "group": "P1 · 休赛期缺口",
+        "group": "P1 缺口",
         "cost": "free",
-        "title": "制约解除决战关闭状态",
-        "instruction": "休赛期进入业务区查看制约解除决战入口，显示未开放状态时拍摄。",
-        "caution": "需在休赛期无活动时截取。"
+        "title": "未开放状态",
+        "instruction": "休赛期在业务区拍摄制约解除决战关闭态",
+        "caution": ""
       }
     }
   },
   "joint_firing_drill": {
-    "displayName": "综合战术考试 (Joint Firing Drill)",
+    "displayName": "综合战术考试",
     "priority": "P1",
     "items": {
       "sweep-complete": {
         "order": 1,
-        "group": "P1 · 演习扫荡缺口",
+        "group": "P1 缺口",
         "cost": "daily",
-        "title": "演习扫荡完成弹窗",
-        "instruction": "综合战术考试通关后执行一次扫荡，弹出扫荡完成提示时拍摄。",
-        "caution": "结合日常演习顺手采集。"
+        "title": "演习扫荡完成",
+        "instruction": "演习扫荡完成后提示弹窗",
+        "caution": ""
       },
       "sweep-menu": {
         "order": 2,
-        "group": "P1 · 演习扫荡缺口",
+        "group": "P1 缺口",
         "cost": "free",
-        "title": "演习扫荡确认界面",
-        "instruction": "综合战术考试已通关关卡点「扫荡」打开扫荡菜单后拍摄。",
-        "caution": "拍完可取消，零消耗。"
+        "title": "演习扫荡菜单",
+        "instruction": "已通关关卡点扫荡打开菜单",
+        "caution": ""
       }
     }
   },
   "main_page": {
-    "displayName": "主界面与通用弹窗 (Main Page)",
+    "displayName": "主界面",
     "priority": "P1",
     "items": {
       "news": {
         "order": 1,
-        "group": "P1 · 公告与基础弹窗",
+        "group": "P1 缺口",
         "cost": "free",
-        "title": "新版公告标题 / 入口",
-        "instruction": "进入游戏大厅或打开公告弹窗，等界面稳定无遮罩后拍摄。",
-        "caution": "核对参考样图位置后再拍。"
+        "title": "新版公告入口",
+        "instruction": "大厅或公告界面稳定后拍摄",
+        "caution": ""
       },
       "net-work-unstable": {
         "order": 2,
-        "group": "P1 · 公告与基础弹窗",
+        "group": "P1 缺口",
         "cost": "free",
         "title": "网络不稳定弹窗",
-        "instruction": "断网触发网络不稳定重连提示弹窗后拍摄。",
-        "caution": "拍完恢复网络点击重试。"
+        "instruction": "断网重连提示弹窗出现时拍摄",
+        "caution": ""
       },
       "insufficient-inventory-space": {
         "order": 3,
-        "group": "P2 · 尺寸校准",
+        "group": "P2 校准",
         "cost": "free",
-        "title": "背包空间不足弹窗",
-        "instruction": "背包满格时领奖触发提示弹窗后拍摄。",
-        "caution": "需保持 1280x720 正常亮度。"
+        "title": "背包空间不足",
+        "instruction": "背包满时领奖提示弹窗",
+        "caution": ""
       }
     }
   },
   "purchase_ap": {
-    "displayName": "购买体力 (Purchase AP)",
+    "displayName": "购买体力",
     "priority": "P1",
     "items": {
       "notice": {
         "order": 1,
-        "group": "P1 · 购买体力提示",
+        "group": "P1 缺口",
         "cost": "cancel",
         "title": "购买体力确认弹窗",
-        "instruction": "点击顶栏体力 + 号并点确认购买弹出二次提示时拍摄。",
-        "caution": "拍完立刻点【取消】，绝不花青辉石！"
+        "instruction": "顶栏体力 + 号点确认后弹出的二次确认框",
+        "caution": "拍完点取消，勿花青辉石"
       }
     }
   }
