@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'docs/**'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    name: macOS (Swift + Backend)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install backend test dependencies
+        run: python -m pip install --upgrade pip opencv-python-headless numpy
+
+      - name: Run shared Python backend tests
+        run: python -m unittest discover -s backend/tests -v
+
+      - name: Build and verify macOS app bundle
+        run: ./macos/scripts/build-app.sh
+
+      - name: Verify bundle metadata and ad-hoc Hardened Runtime signature
+        run: |
+          plutil -lint "dist/BAAS Capture.app/Contents/Info.plist"
+          codesign --verify --deep --strict "dist/BAAS Capture.app"
+          if codesign -dvv "dist/BAAS Capture.app" 2>&1 | grep -q '^Authority='; then
+            echo "Unexpected signing authority found in ad-hoc build" >&2
+            exit 1
+          fi
+
+  windows:
+    name: Windows (.NET 8 WPF + Backend)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install backend test dependencies
+        run: python -m pip install --upgrade pip opencv-python-headless numpy
+
+      - name: Test and build Windows native app
+        shell: pwsh
+        run: ./windows/scripts/build-app.ps1

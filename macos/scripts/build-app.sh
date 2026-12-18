@@ -10,6 +10,13 @@ EXEC_NAME="BAASCapture"
 BUNDLE_ID="io.github.miohalationm.baascapture"
 VERSION="${VERSION:-0.6.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-6}"
+BUILD_DMG=0
+for arg in "$@"; do
+  case "$arg" in
+    --dmg) BUILD_DMG=1 ;;
+    *) echo "Unknown option: $arg" >&2; exit 1 ;;
+  esac
+done
 
 echo "==> Running Swift unit tests..."
 (cd "$MACOS_DIR" && swift test)
@@ -74,8 +81,27 @@ EOF
 
 plutil -lint "$APP_BUNDLE/Contents/Info.plist"
 
-echo "==> Ad-hoc signing app bundle..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+echo "==> Ad-hoc signing app bundle (Hardened Runtime)..."
+codesign --force --deep --options runtime --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Built: $APP_BUNDLE"
+
+if [ "$BUILD_DMG" -eq 1 ]; then
+  ARCH="$(uname -m)"
+  DMG_NAME="BAASCapture-macOS-${VERSION}-${ARCH}.dmg"
+  DMG_PATH="$DIST_DIR/$DMG_NAME"
+  STAGING_DIR="$(mktemp -d)"
+  trap 'rm -rf "$STAGING_DIR"' EXIT
+
+  cp -R "$APP_BUNDLE" "$STAGING_DIR/$APP_NAME.app"
+  ln -s /Applications "$STAGING_DIR/Applications"
+
+  rm -f "$DMG_PATH" "${DMG_PATH}.sha256"
+  echo "==> Creating DMG: $DMG_NAME..."
+  hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_PATH"
+  hdiutil verify "$DMG_PATH"
+
+  (cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256" && shasum -a 256 -c "${DMG_NAME}.sha256")
+  echo "==> Packaged DMG: $DMG_PATH"
+fi
