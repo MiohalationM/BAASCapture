@@ -25,14 +25,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKeyManager = GlobalHotKeyManager { [weak self] action in
             self?.viewModel.handleHotKey(action)
         }
-        hotKeyManager.register(map: viewModel.shortcuts)
+        registerHotKeys(viewModel.shortcuts, clearPreviousConflict: false)
         viewModel.onShortcutsChanged = { [weak self] map in
-            self?.hotKeyManager.register(map: map)
+            self?.registerHotKeys(map, clearPreviousConflict: true)
         }
 
         hudController.showHUD()
         Task {
             await viewModel.start()
+        }
+    }
+
+    private func registerHotKeys(_ map: ShortcutMap, clearPreviousConflict: Bool) {
+        let failed = hotKeyManager.register(map: map)
+        if let message = map.conflictBannerMessage(for: failed) {
+            viewModel.showBanner(message, isError: true)
+        } else if clearPreviousConflict,
+                  let current = viewModel.statusBanner,
+                  current.hasPrefix("部分热键被占用") {
+            viewModel.statusBanner = nil
+            viewModel.statusBannerIsError = false
         }
     }
 

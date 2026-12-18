@@ -129,4 +129,10 @@ public struct ShortcutMap: Codable, Sendable, Equatable {
         }
         return nil
     }
+
+    public func conflictBannerMessage(for failedActions: [HotKeyAction]) -> String? {
+        guard !failedActions.isEmpty else { return nil }
+        let names = failedActions.map { "\($0.shortTitle)(\(spec(for: $0).displayString))" }
+        return "部分热键被占用：\(names.joined(separator: "、"))"
+    }
 }

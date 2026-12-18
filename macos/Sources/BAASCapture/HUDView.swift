@@ -1430,78 +1430,139 @@ private struct RepoOnboardingSection: View {
     @Bindable var vm: CaptureViewModel
     let theme: StudioTheme
 
+    private var cardBackground: Color {
+        vm.surfaceMaterial == .vibrancy ? theme.surface.opacity(0.68) : theme.surface
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "folder.badge.gearshape")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(theme.accentText)
-                Text("选择 BAAS 仓库")
-                    .font(.system(size: 14, weight: .semibold))
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                // Card 1: Drag & Drop / Repo Binding Card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(theme.accent.opacity(0.14))
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(theme.accentText)
+                        }
+                        .frame(width: 32, height: 32)
 
-            Text("选择本地 blue_archive_auto_script 目录，或直接将文件夹拖入此悬浮窗。")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                Button {
-                    vm.chooseRepoWithOpenPanel()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("选择仓库目录")
-                            .font(.system(size: 12, weight: .semibold))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("绑定 BAAS 仓库")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("blue_archive_auto_script")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(theme.textMuted)
+                        }
                     }
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
 
-                Button("设置") {
-                    vm.showSettingsSheet = true
-                }
-                .controlSize(.small)
-            }
+                    Text("选择本地仓库或 worktree 目录，或直接将文件夹拖入此悬浮窗即可开始无损采集与 5 服审计。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineSpacing(2.5)
+                        .fixedSize(horizontal: false, vertical: true)
 
-            if !vm.recentRepos.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("最近仓库")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(theme.textMuted)
-                    ForEach(vm.recentRepos.prefix(4), id: \.self) { path in
+                    HStack(spacing: 8) {
                         Button {
-                            Task { _ = await vm.switchRepo(to: path) }
+                            vm.chooseRepoWithOpenPanel()
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "clock")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(theme.textMuted)
-                                Text(path)
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
+                            HStack(spacing: 5) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("选择仓库目录")
+                                    .font(.system(size: 12, weight: .semibold))
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+                            .padding(.horizontal, 13)
+                            .frame(height: 31)
+                            .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            vm.showSettingsSheet = true
+                        } label: {
+                            Text("设置与 MCP")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                                .padding(.horizontal, 11)
+                                .frame(height: 31)
+                                .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.hairline))
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.top, 4)
-            }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 15)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(theme.hairlineStrong))
 
-            Spacer()
+                // Card 2: Quick Shortcuts & MCP Hint Card
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("快捷提示")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(theme.textMuted)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("· \(vm.shortcuts.spec(for: .capture).displayString) 拍摄并推进  ·  \(vm.shortcuts.spec(for: .retakeLast).displayString) 撤回重拍")
+                            .font(.system(size: 11))
+                            .tracking(0.3)
+                            .foregroundStyle(theme.textSecondary)
+                        Text("· \(vm.shortcuts.spec(for: .toggleLoupe).displayString) 大图吸色/裁剪  ·  \(vm.shortcuts.spec(for: .toggleHUD).displayString) 显隐窗口")
+                            .font(.system(size: 11))
+                            .tracking(0.3)
+                            .foregroundStyle(theme.textSecondary)
+                    }
+
+                    Text("设置页可切换毛玻璃外观，并一键复制通用 MCP 配置与 Skill 文档。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(cardBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.hairline))
+
+                if !vm.recentRepos.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("最近仓库")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(theme.textMuted)
+                        ForEach(vm.recentRepos.prefix(4), id: \.self) { path in
+                            Button {
+                                Task { _ = await vm.switchRepo(to: path) }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(theme.textMuted)
+                                    Text(path)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(cardBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(14)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

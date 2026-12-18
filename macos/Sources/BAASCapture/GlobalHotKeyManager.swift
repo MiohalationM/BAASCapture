@@ -65,8 +65,10 @@ final class GlobalHotKeyManager {
         onTrigger?(action)
     }
 
-    func register(map: ShortcutMap) {
+    @discardableResult
+    func register(map: ShortcutMap) -> [HotKeyAction] {
         unregisterAll()
+        var failed: [HotKeyAction] = []
         for action in HotKeyAction.allCases {
             let spec = map.spec(for: action)
             guard spec.hasModifier else { continue }
@@ -88,8 +90,11 @@ final class GlobalHotKeyManager {
             )
             if status == noErr, let ref {
                 hotKeyRefs[action] = ref
+            } else {
+                failed.append(action)
             }
         }
+        return failed
     }
 
     func unregisterAll() {

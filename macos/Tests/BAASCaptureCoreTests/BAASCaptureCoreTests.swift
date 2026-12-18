@@ -93,6 +93,12 @@ final class BAASCaptureCoreTests: XCTestCase {
         let conflict = map.conflict(for: map.spec(for: .retakeLast), excluding: .capture)
         XCTAssertEqual(conflict, .retakeLast)
         XCTAssertNil(map.conflict(for: map.spec(for: .capture), excluding: .capture))
+
+        XCTAssertNil(map.conflictBannerMessage(for: []))
+        XCTAssertEqual(
+            map.conflictBannerMessage(for: [.capture, .toggleHUD]),
+            "部分热键被占用：拍摄(⌥⇧S)、显隐(⌥⇧H)"
+        )
     }
 
     func testDiagnosticRedactorStripsUserPathsAndTokens() {
