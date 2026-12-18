@@ -1,11 +1,13 @@
 """Device-agnostic ADB discovery, health checks, and lossless screenshot capture."""
 
+import glob
 import os
 import re
 import shutil
 import socket
 import struct
 import subprocess
+import sys
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -26,20 +28,124 @@ COMMON_LOCAL_ADB_PORTS = [
 ]
 
 
-def find_adb_binary() -> str:
-    """Locate adb on PATH or standard Homebrew / Android SDK locations."""
+_CUSTOM_ADB_PATH: str = ""
+_ACTIVE_REPO_ROOT: str = ""
+
+
+def set_custom_adb_path(path: Optional[str]) -> None:
+    global _CUSTOM_ADB_PATH
+    _CUSTOM_ADB_PATH = (path or "").strip()
+
+
+def get_custom_adb_path() -> str:
+    return _CUSTOM_ADB_PATH
+
+
+def set_active_repo_root(repo_root: Optional[str]) -> None:
+    global _ACTIVE_REPO_ROOT
+    _ACTIVE_REPO_ROOT = (repo_root or "").strip()
+
+
+def _is_executable(path: str) -> bool:
+    if not path:
+        return False
+    expanded = os.path.expanduser(path)
+    if not os.path.isfile(expanded):
+        return False
+    if sys.platform == "win32":
+        return expanded.lower().endswith((".exe", ".bat", ".cmd"))
+    return os.access(expanded, os.X_OK)
+
+
+def find_adb_binary(
+    custom_adb: Optional[str] = None,
+    repo_root: Optional[str] = None,
+    platform_name: Optional[str] = None,
+) -> str:
+    """Locate adb across custom override, env var, PATH, Android SDK, and major emulators."""
+    plat = platform_name or sys.platform
+    exe_name = "adb.exe" if plat == "win32" else "adb"
+
+    # 1. Explicit override (parameter -> runtime config -> env var)
+    for explicit in (
+        custom_adb,
+        _CUSTOM_ADB_PATH,
+        os.environ.get("BAAS_CAPTURE_ADB", ""),
+    ):
+        val = (explicit or "").strip()
+        if val and _is_executable(val):
+            return os.path.abspath(os.path.expanduser(val))
+
+    # 2. PATH lookup
     found = shutil.which("adb")
     if found:
         return found
-    candidates = [
-        "/opt/homebrew/bin/adb",
-        "/usr/local/bin/adb",
-        os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
-    ]
+
+    candidates: List[str] = []
+
+    # 3. Android SDK env vars
+    for sdk_env in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk_root = os.environ.get(sdk_env, "").strip()
+        if sdk_root:
+            candidates.append(os.path.join(sdk_root, "platform-tools", exe_name))
+
+    # 4. Bundled inside active BAAS repo / adjacent env if present
+    active_repo = (repo_root or _ACTIVE_REPO_ROOT).strip()
+    if active_repo:
+        candidates.extend(
+            [
+                os.path.join(active_repo, "env", "platform-tools", exe_name),
+                os.path.join(active_repo, "platform-tools", exe_name),
+            ]
+        )
+
+    # 5. OS & major emulator bundled ADB locations (bounded shallow checks, zero deep crawl)
+    if plat == "darwin":
+        candidates.extend(
+            [
+                "/opt/homebrew/bin/adb",
+                "/usr/local/bin/adb",
+                os.path.expanduser("~/Library/Android/sdk/platform-tools/adb"),
+                "/Applications/BAAS/platform-tools/adb",
+            ]
+        )
+        for pattern in (
+            "/Applications/MuMuPlayer*.app/Contents/MacOS/tools/adb",
+            "/Applications/MuMuPlayer*.app/Contents/MacOS/MuMuEmulator.app/Contents/MacOS/tools/adb",
+            "/Applications/Netease/MuMuPlayer*.app/Contents/MacOS/tools/adb",
+        ):
+            candidates.extend(sorted(glob.glob(pattern)))
+    elif plat == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        prog_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        if local_app:
+            candidates.append(os.path.join(local_app, "Android", "Sdk", "platform-tools", "adb.exe"))
+        candidates.extend(
+            [
+                os.path.join(prog_files, "Netease", "MuMuPlayerGlobal-12.0", "shell", "adb.exe"),
+                os.path.join(prog_files, "Netease", "MuMuPlayer-12.0", "shell", "adb.exe"),
+                os.path.join(prog_files, "Netease", "MuMu Player 12", "shell", "adb.exe"),
+                r"C:\LDPlayer\LDPlayer9\adb.exe",
+                r"C:\LDPlayer\LDPlayer4.0\adb.exe",
+                os.path.join(prog_files, "BlueStacks_nxt", "HD-Adb.exe"),
+                os.path.join(prog_x86, "Nox", "bin", "nox_adb.exe"),
+            ]
+        )
+    else:
+        candidates.extend(
+            [
+                "/usr/bin/adb",
+                "/usr/local/bin/adb",
+                os.path.expanduser("~/Android/Sdk/platform-tools/adb"),
+            ]
+        )
+
     for path in candidates:
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return path
-    return "adb"
+        if _is_executable(path):
+            return os.path.abspath(os.path.expanduser(path))
+
+    return exe_name
 
 
 def _run(cmd: List[str], timeout: float = 10.0, binary: bool = False):

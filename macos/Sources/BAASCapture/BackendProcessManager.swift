@@ -12,7 +12,7 @@ enum BackendLaunchError: Error, LocalizedError {
         case .backendScriptNotFound:
             return "未找到共享后端脚本 backend/server.py。"
         case .pythonNotFound:
-            return "未找到带 OpenCV (cv2) 的 Python 环境，请在设置中指定 Python 路径。"
+            return "未找到带 OpenCV (cv2) 与 NumPy 的 Python 环境，可复制命令一键建环境或手动指定路径。"
         case .launchTimedOut(let log):
             return "本地后端启动超时。\(log.isEmpty ? "" : "\n\(log)")"
         case .exitedEarly(let code, let log):
@@ -53,29 +53,59 @@ final class BackendProcessManager: @unchecked Sendable {
         return nil
     }
 
-    static func resolvePythonBinary(preferred: String?) -> String? {
+    static func resolvePythonBinary(preferred: String?, repoRoot: String? = nil) -> String? {
         let fm = FileManager.default
-        var candidates: [String] = []
-        if let preferred, !preferred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            candidates.append((preferred as NSString).expandingTildeInPath)
-        }
-        if let envPy = ProcessInfo.processInfo.environment["BAAS_CAPTURE_PYTHON"], !envPy.isEmpty {
-            candidates.append((envPy as NSString).expandingTildeInPath)
-        }
+        let env = ProcessInfo.processInfo.environment
         let home = NSHomeDirectory()
-        candidates.append(contentsOf: [
+        var rawCandidates: [String] = []
+
+        if let preferred, !preferred.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            rawCandidates.append((preferred as NSString).expandingTildeInPath)
+        }
+        if let envPy = env["BAAS_CAPTURE_PYTHON"], !envPy.isEmpty {
+            rawCandidates.append((envPy as NSString).expandingTildeInPath)
+        }
+        if let repoRoot, !repoRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let normRepo = (repoRoot as NSString).expandingTildeInPath
+            rawCandidates.append(contentsOf: [
+                "\(normRepo)/.venv/bin/python",
+                "\(normRepo)/.venv/bin/python3",
+                "\(normRepo)/venv/bin/python",
+                "\(normRepo)/venv/bin/python3"
+            ])
+        }
+        // Dedicated app venv (created by the 1-click setup snippet)
+        rawCandidates.append(contentsOf: [
+            "\(home)/Library/Application Support/BAASCapture/.venv/bin/python",
+            "\(home)/Library/Application Support/BAASCapture/.venv/bin/python3"
+        ])
+        // Common BAAS runtime & standard Python environment managers
+        if let venv = env["VIRTUAL_ENV"], !venv.isEmpty {
+            rawCandidates.append("\(venv)/bin/python")
+        }
+        if let conda = env["CONDA_PREFIX"], !conda.isEmpty {
+            rawCandidates.append("\(conda)/bin/python")
+        }
+        rawCandidates.append(contentsOf: [
             "\(home)/BAAS-Runtime/.venv/bin/python",
             "\(home)/BAAS-Runtime/.venv/bin/python3",
             "/Applications/BAAS/.venv/bin/python",
+            "\(home)/.pyenv/shims/python3",
+            "\(home)/miniforge3/bin/python3",
+            "\(home)/miniconda3/bin/python3",
+            "\(home)/anaconda3/bin/python3",
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
             "/usr/bin/python3"
         ])
 
-        for path in candidates {
-            guard fm.isExecutableFile(atPath: path) else { continue }
-            if pythonHasCV2(path) {
-                return path
+        var seen = Set<String>()
+        for path in rawCandidates {
+            let norm = URL(fileURLWithPath: path).standardizedFileURL.path
+            guard seen.insert(norm).inserted else { continue }
+            guard fm.isExecutableFile(atPath: norm) else { continue }
+            if pythonHasCV2(norm) {
+                return norm
             }
         }
         return nil
@@ -96,13 +126,13 @@ final class BackendProcessManager: @unchecked Sendable {
         }
     }
 
-    func start(repoRoot: String, preferredPython: String?) async throws -> URL {
+    func start(repoRoot: String, preferredPython: String?) async throws -> (url: URL, pythonPath: String) {
         stop()
 
         guard let scriptURL = Self.resolveBackendScript() else {
             throw BackendLaunchError.backendScriptNotFound
         }
-        guard let pythonPath = Self.resolvePythonBinary(preferred: preferredPython) else {
+        guard let pythonPath = Self.resolvePythonBinary(preferred: preferredPython, repoRoot: repoRoot) else {
             throw BackendLaunchError.pythonNotFound
         }
 
@@ -113,7 +143,8 @@ final class BackendProcessManager: @unchecked Sendable {
             scriptURL.path,
             "--host", "127.0.0.1",
             "--port", "0",
-            "--repo", repoRoot
+            "--repo", repoRoot,
+            "--parent-pid", String(ProcessInfo.processInfo.processIdentifier)
         ]
         var env = ProcessInfo.processInfo.environment
         let existingPath = env["PATH"] ?? "/usr/bin:/bin"
@@ -133,7 +164,7 @@ final class BackendProcessManager: @unchecked Sendable {
             self.process = proc
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
+        let url: URL = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let deadline = Date().addingTimeInterval(10.0)
                 var stdoutBuffer = Data()
@@ -185,6 +216,7 @@ final class BackendProcessManager: @unchecked Sendable {
                 }
             }
         }
+        return (url, pythonPath)
     }
 
     func stop() {

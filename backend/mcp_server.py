@@ -109,10 +109,11 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "baas_switch_hud",
-        "description": "Live-control the running BAAS Capture HUD: switch active locale, module, gaps-only filter, or display a short status banner.",
+        "description": "Live-control the running BAAS Capture HUD: switch active repository/worktree, locale, module, gaps-only filter, or display a short status banner.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "repo": {"type": "string", "description": "Optional absolute path to a valid BAAS repo/worktree to focus in the HUD."},
                 "locale": {"type": "string"},
                 "module": {"type": "string"},
                 "gapsOnly": {"type": "boolean"},
@@ -196,10 +197,21 @@ class MCPDispatcher:
         self.store = capture_server.SessionStore(sessions_root)
 
     def _repo(self, args: Dict[str, Any]) -> str:
-        val = str(args.get("repo") or self.default_repo).strip()
-        if not val:
-            raise ValueError("repo path is required")
-        return os.path.abspath(os.path.expanduser(val))
+        candidates = [
+            str(args.get("repo") or "").strip(),
+            self.default_repo,
+            os.environ.get("BAAS_REPO_ROOT", "").strip(),
+            str(self.store.load_config().get("lastRepo") or "").strip(),
+        ]
+        for val in candidates:
+            if val:
+                return os.path.abspath(os.path.expanduser(val))
+        cwd = os.getcwd()
+        if baas_scanner.validate_baas_repo(cwd)["valid"]:
+            return cwd
+        raise ValueError(
+            "No BAAS repository specified. Pass `repo`, set BAAS_REPO_ROOT, or select a repo in the BAAS Capture HUD."
+        )
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "baas_audit_repo":
@@ -271,6 +283,7 @@ class MCPDispatcher:
 
         if name == "baas_switch_hud":
             ctrl = self.store.push_hud_control(
+                repo=args.get("repo"),
                 locale=args.get("locale"),
                 module=args.get("module"),
                 gaps_only=args.get("gapsOnly"),
@@ -359,7 +372,7 @@ class MCPDispatcher:
                 "result": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "baas-capture-mcp", "version": "0.5.0"},
+                    "serverInfo": {"name": "baas-capture-mcp", "version": "0.6.0"},
                 },
             }
 

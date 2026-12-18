@@ -12,6 +12,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
@@ -51,12 +53,54 @@ class SessionStore:
         self.base_dir = os.path.dirname(self.sessions_root)
         self.plans_root = os.path.join(self.base_dir, "plans")
         self.hud_state_path = os.path.join(self.base_dir, "hud_control.json")
+        self.config_path = os.path.join(self.base_dir, "config.json")
         os.makedirs(self.sessions_root, exist_ok=True)
         os.makedirs(self.plans_root, exist_ok=True)
 
+    def load_config(self) -> Dict[str, Any]:
+        default_cfg: Dict[str, Any] = {"lastRepo": "", "recentRepos": [], "adbPath": ""}
+        if not os.path.isfile(self.config_path):
+            return default_cfg
+        try:
+            with open(self.config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                merged = dict(default_cfg)
+                merged.update(data)
+                if not isinstance(merged.get("recentRepos"), list):
+                    merged["recentRepos"] = []
+                return merged
+        except Exception:
+            pass
+        return default_cfg
+
+    def save_config(
+        self,
+        last_repo: Optional[str] = None,
+        adb_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        cfg = self.load_config()
+        if last_repo is not None:
+            cleaned = last_repo.strip()
+            if cleaned:
+                abs_repo = os.path.abspath(os.path.expanduser(cleaned))
+                cfg["lastRepo"] = abs_repo
+                recents = [r for r in cfg.get("recentRepos", []) if isinstance(r, str) and r != abs_repo]
+                recents.insert(0, abs_repo)
+                cfg["recentRepos"] = recents[:8]
+            else:
+                cfg["lastRepo"] = ""
+        if adb_path is not None:
+            cfg["adbPath"] = adb_path.strip()
+        tmp = self.config_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.config_path)
+        return cfg
+
     def load_hud_control(self) -> Dict[str, Any]:
         if not os.path.isfile(self.hud_state_path):
-            return {"seq": 0, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
+            return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
         try:
             with open(self.hud_state_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -65,7 +109,7 @@ class SessionStore:
                 return data
         except Exception:
             pass
-        return {"seq": 0, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
+        return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
 
     def clear_capture(self, locale: str, module_id: str, key: str) -> bool:
         sess_meta = self.load_meta(locale, module_id)
@@ -85,6 +129,7 @@ class SessionStore:
 
     def push_hud_control(
         self,
+        repo: Optional[str] = None,
         locale: Optional[str] = None,
         module: Optional[str] = None,
         gaps_only: Optional[bool] = None,
@@ -93,6 +138,9 @@ class SessionStore:
     ) -> Dict[str, Any]:
         cur = self.load_hud_control()
         cur["seq"] = int(cur.get("seq", 0)) + 1
+        if repo is not None:
+            cleaned_repo = os.path.abspath(os.path.expanduser(repo.strip())) if repo.strip() else ""
+            cur["repo"] = cleaned_repo or None
         if locale is not None:
             cur["locale"] = locale
         if module is not None:
@@ -255,6 +303,11 @@ class AppContext:
         self.allowed_image_roots = [os.path.abspath(sessions_root)]
         self.last_small_frames: Dict[str, Any] = {}
         self.ref_luma_cache: Dict[str, float] = {}
+        cfg = self.store.load_config()
+        if cfg.get("adbPath"):
+            adb_manager.set_custom_adb_path(cfg["adbPath"])
+        if not self.default_repo and cfg.get("lastRepo"):
+            self.default_repo = cfg["lastRepo"]
         if self.default_repo:
             self.register_repo(self.default_repo)
 
@@ -271,11 +324,20 @@ class AppContext:
         self.ref_luma_cache[ref_path] = luma
         return luma
 
-    def register_repo(self, repo_root: str) -> str:
-        abs_root = os.path.abspath(os.path.expanduser(repo_root))
+    def register_repo(self, repo_root: str, persist: bool = False) -> str:
+        cleaned = (repo_root or "").strip()
+        if not cleaned:
+            return ""
+        abs_root = os.path.abspath(os.path.expanduser(cleaned))
         images_dir = os.path.join(abs_root, "src", "images")
-        if os.path.isdir(images_dir) and images_dir not in self.allowed_image_roots:
-            self.allowed_image_roots.append(images_dir)
+        if os.path.isdir(images_dir):
+            if images_dir not in self.allowed_image_roots:
+                self.allowed_image_roots.append(images_dir)
+            adb_manager.set_active_repo_root(abs_root)
+            if persist and baas_scanner.validate_baas_repo(abs_root)["valid"]:
+                cur_cfg = self.store.load_config()
+                if cur_cfg.get("lastRepo") != abs_root:
+                    self.store.save_config(last_repo=abs_root)
         return abs_root
 
     def is_allowed_image_path(self, path: str) -> bool:
@@ -330,11 +392,17 @@ def make_handler(ctx: AppContext):
                         {
                             "ok": True,
                             "service": "baas-capture-backend",
-                            "version": "1.0.0",
+                            "version": "1.1.0",
                             "defaultRepo": ctx.default_repo,
                             "sessionsRoot": ctx.store.sessions_root,
                         },
                     )
+                    return
+
+                if route == "/config":
+                    cfg = ctx.store.load_config()
+                    cfg["resolvedAdbPath"] = adb_manager.find_adb_binary()
+                    self._send_json(200, cfg)
                     return
 
                 if route == "/devices":
@@ -348,12 +416,12 @@ def make_handler(ctx: AppContext):
                     return
 
                 if route == "/repo/audit":
-                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo), persist=True)
                     self._send_json(200, baas_scanner.build_repo_audit_summary(repo))
                     return
 
                 if route == "/repo/modules":
-                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo), persist=True)
                     locale = q.get("locale", "Global_zh-tw")
                     self._send_json(
                         200,
@@ -366,7 +434,7 @@ def make_handler(ctx: AppContext):
                     return
 
                 if route == "/session/tasks":
-                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo), persist=True)
                     locale = q.get("locale", "Global_zh-tw")
                     module_id = q.get("module", "total_assault")
                     data = baas_scanner.get_module_tasks(repo, locale, module_id)
@@ -427,6 +495,7 @@ def make_handler(ctx: AppContext):
                         200,
                         {
                             "seq": ctrl.get("seq", 0),
+                            "repo": ctrl.get("repo"),
                             "locale": ctrl.get("locale"),
                             "module": ctrl.get("module"),
                             "gapsOnly": ctrl.get("gapsOnly"),
@@ -468,6 +537,21 @@ def make_handler(ctx: AppContext):
             route = parsed.path
             try:
                 body = self._read_json()
+
+                if route == "/config":
+                    last_repo = body.get("lastRepo")
+                    adb_path = body.get("adbPath")
+                    if adb_path is not None:
+                        adb_manager.set_custom_adb_path(str(adb_path))
+                    if isinstance(last_repo, str) and last_repo.strip():
+                        ctx.register_repo(last_repo, persist=False)
+                    cfg = ctx.store.save_config(
+                        last_repo=str(last_repo) if last_repo is not None else None,
+                        adb_path=str(adb_path) if adb_path is not None else None,
+                    )
+                    cfg["resolvedAdbPath"] = adb_manager.find_adb_binary()
+                    self._send_json(200, cfg)
+                    return
 
                 if route == "/devices/connect":
                     addr = str(body.get("address", ""))
@@ -610,6 +694,7 @@ def make_handler(ctx: AppContext):
 
                 if route == "/hud/command":
                     ctrl = ctx.store.push_hud_control(
+                        repo=body.get("repo"),
                         locale=body.get("locale"),
                         module=body.get("module"),
                         gaps_only=body.get("gapsOnly"),
@@ -697,16 +782,60 @@ def make_handler(ctx: AppContext):
     return Handler
 
 
+def _start_parent_watchdog(parent_pid: int, server: ThreadingHTTPServer) -> None:
+    """Exit cleanly if the owning GUI shell dies abruptly (e.g. Force Quit / SIGTERM)."""
+    if parent_pid <= 1:
+        return
+
+    def _watch():
+        while True:
+            time.sleep(2.0)
+            alive = True
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+                    kernel32 = ctypes.windll.kernel32
+                    handle = kernel32.OpenProcess(0x100000, False, parent_pid)  # SYNCHRONIZE
+                    if not handle:
+                        alive = False
+                    else:
+                        wait_res = kernel32.WaitForSingleObject(handle, 0)
+                        kernel32.CloseHandle(handle)
+                        if wait_res == 0:
+                            alive = False
+                except Exception:
+                    alive = True
+            else:
+                try:
+                    os.kill(parent_pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    alive = True
+                except OSError:
+                    alive = False
+                if alive and os.getppid() == 1:
+                    alive = False
+            if not alive:
+                server.shutdown()
+                return
+
+    t = threading.Thread(target=_watch, name="parent-watchdog", daemon=True)
+    t.start()
+
+
 def main():
     parser = argparse.ArgumentParser(description="BAAS Capture shared HTTP backend")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 chooses a free localhost port")
     parser.add_argument("--repo", default="")
     parser.add_argument("--sessions-dir", default=default_sessions_root())
+    parser.add_argument("--parent-pid", type=int, default=0, help="Auto-exit if parent PID terminates")
     args = parser.parse_args()
 
     ctx = AppContext(default_repo=args.repo, sessions_root=args.sessions_dir)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(ctx))
+    _start_parent_watchdog(args.parent_pid, server)
     actual_port = server.server_address[1]
     print("READY http://%s:%d" % (args.host, actual_port), flush=True)
     try:

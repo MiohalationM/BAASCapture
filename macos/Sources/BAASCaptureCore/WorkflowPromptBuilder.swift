@@ -3,6 +3,7 @@ import Foundation
 /// Builds concise, ready-to-paste agent prompts binding the current BAAS Capture context to MCP tools.
 public enum WorkflowPromptBuilder {
     public static func buildAgentPrompt(
+        repoRoot: String = "",
         locale: String,
         module: String,
         capturedCount: Int,
@@ -10,10 +11,11 @@ public enum WorkflowPromptBuilder {
         sessionDir: String,
         gitBranch: String
     ) -> String {
+        let repoLine = repoRoot.isEmpty ? "" : "\n- BAAS 仓库：`\(repoRoot)`"
         let branchLine = gitBranch.isEmpty ? "" : "\n- 当前 Git 分支：`\(gitBranch)`"
         return """
         请使用 `baas-capture` MCP（遵循 `baas-capture` Skill 规范）协助处理 BAAS 图像模板任务：
-        - 目标：`\(locale)` / `\(module)`（已采集 \(capturedCount)/\(totalCount)）
+        - 目标：`\(locale)` / `\(module)`（已采集 \(capturedCount)/\(totalCount)）\(repoLine)
         - 无损原图目录：`\(sessionDir)`\(branchLine)
 
         步骤：

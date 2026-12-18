@@ -8,7 +8,9 @@ import BAASCaptureCore
 final class CaptureViewModel {
     // Persistent configuration
     var repoRoot: String
+    var recentRepos: [String]
     var pythonPath: String
+    var adbPath: String
     var selectedSerial: String
     var selectedLocale: String
     var selectedModule: String
@@ -24,6 +26,9 @@ final class CaptureViewModel {
     var backendReady = false
     var backendStatusText = "正在启动本地引擎..."
     var backendError: String?
+    var backendErrorIsMissingPython = false
+    var resolvedPythonPath: String = ""
+    var resolvedAdbPath: String = ""
     var devices: [ADBDevice] = []
     var adbAvailable = true
     var deviceHealth: DeviceHealth = .disconnected
@@ -76,9 +81,26 @@ final class CaptureViewModel {
 
     init() {
         let defaults = UserDefaults.standard
-        let defaultRepo = "\(NSHomeDirectory())/Projects/BAAlis/blue_archive_auto_script"
-        self.repoRoot = defaults.string(forKey: AppBrand.defaultsKey("repoRoot")) ?? defaultRepo
+        let savedRepo = defaults.string(forKey: AppBrand.defaultsKey("repoRoot")) ?? ""
+        let savedRecents = defaults.stringArray(forKey: AppBrand.defaultsKey("recentRepos")) ?? []
+        let discovered = EnvironmentSupport.discoverBAASRepos(saved: savedRepo, recent: savedRecents)
+        let initialRepo: String
+        if EnvironmentSupport.isValidBAASRepo(at: savedRepo) {
+            initialRepo = EnvironmentSupport.normalizePath(savedRepo)
+        } else {
+            initialRepo = discovered.first ?? ""
+        }
+        var mergedRecents = savedRecents.filter { EnvironmentSupport.isValidBAASRepo(at: $0) }
+        for found in discovered {
+            mergedRecents = EnvironmentSupport.updateRecentRepos(mergedRecents, adding: found)
+        }
+        if !initialRepo.isEmpty {
+            mergedRecents = EnvironmentSupport.updateRecentRepos(mergedRecents, adding: initialRepo)
+        }
+        self.repoRoot = initialRepo
+        self.recentRepos = mergedRecents
         self.pythonPath = defaults.string(forKey: AppBrand.defaultsKey("pythonPath")) ?? ""
+        self.adbPath = defaults.string(forKey: AppBrand.defaultsKey("adbPath")) ?? ""
         self.selectedSerial = defaults.string(forKey: AppBrand.defaultsKey("selectedSerial")) ?? ""
         self.selectedLocale = defaults.string(forKey: AppBrand.defaultsKey("selectedLocale")) ?? "Global_zh-tw"
         self.selectedModule = defaults.string(forKey: AppBrand.defaultsKey("selectedModule")) ?? "total_assault"
@@ -108,7 +130,9 @@ final class CaptureViewModel {
     func savePreferences() {
         let defaults = UserDefaults.standard
         defaults.set(repoRoot, forKey: AppBrand.defaultsKey("repoRoot"))
+        defaults.set(recentRepos, forKey: AppBrand.defaultsKey("recentRepos"))
         defaults.set(pythonPath, forKey: AppBrand.defaultsKey("pythonPath"))
+        defaults.set(adbPath, forKey: AppBrand.defaultsKey("adbPath"))
         defaults.set(selectedSerial, forKey: AppBrand.defaultsKey("selectedSerial"))
         defaults.set(selectedLocale, forKey: AppBrand.defaultsKey("selectedLocale"))
         defaults.set(selectedModule, forKey: AppBrand.defaultsKey("selectedModule"))
@@ -177,31 +201,56 @@ final class CaptureViewModel {
         return "未连接"
     }
 
+    var hasValidRepo: Bool {
+        EnvironmentSupport.isValidBAASRepo(at: repoRoot)
+    }
+
+    var repoShortName: String {
+        guard !repoRoot.isEmpty else { return "未选择仓库" }
+        return URL(fileURLWithPath: repoRoot).lastPathComponent
+    }
+
     var allDeviceChecksOk: Bool {
         deviceHealth.connected && deviceHealth.resolutionOk && deviceHealth.pointerLocationOff
     }
 
-    func copyMCPConfigSnippet() {
-        let python = pythonPath.isEmpty
-            ? (BackendProcessManager.resolvePythonBinary(preferred: nil) ?? "python3")
-            : pythonPath
+    private func resolvedMCPPaths() -> (python: String, script: String) {
+        let python: String
+        if !pythonPath.isEmpty {
+            python = EnvironmentSupport.normalizePath(pythonPath)
+        } else if !resolvedPythonPath.isEmpty {
+            python = resolvedPythonPath
+        } else {
+            python = BackendProcessManager.resolvePythonBinary(preferred: nil, repoRoot: repoRoot) ?? "python3"
+        }
         let mcpScript = BackendProcessManager.resolveBackendScript()?
             .deletingLastPathComponent()
             .appendingPathComponent("mcp_server.py").path
-            ?? "\(NSHomeDirectory())/Projects/BAASCapture/backend/mcp_server.py"
-        let snippet = """
-        {
-          "mcpServers": {
-            "baas-capture": {
-              "command": "\(python)",
-              "args": ["\(mcpScript)", "--repo", "\(repoRoot)"]
-            }
-          }
-        }
-        """
+            ?? "backend/mcp_server.py"
+        return (python, mcpScript)
+    }
+
+    func copyMCPConfigSnippet() {
+        let (python, mcpScript) = resolvedMCPPaths()
+        let snippet = EnvironmentSupport.buildPortableMCPJSON(pythonPath: python, mcpScriptPath: mcpScript)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(snippet, forType: .string)
-        showBanner("已复制 MCP 配置", isError: false)
+        showBanner("已复制通用 MCP JSON（自动跟随当前仓库）", isError: false)
+    }
+
+    func copyClaudeMCPCommand() {
+        let (python, mcpScript) = resolvedMCPPaths()
+        let cmd = EnvironmentSupport.buildClaudeMCPCommand(pythonPath: python, mcpScriptPath: mcpScript)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        showBanner("已复制 Claude Code 注册命令", isError: false)
+    }
+
+    func copyPythonSetupCommand() {
+        let cmd = EnvironmentSupport.buildPythonSetupCommand()
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        showBanner("已复制环境安装命令，执行后点击重试", isError: false)
     }
 
     func resolveSkillFileURL() -> URL? {
@@ -210,8 +259,13 @@ final class CaptureViewModel {
             let bundled = res.appendingPathComponent("skills/baas-capture/SKILL.md")
             if fm.fileExists(atPath: bundled.path) { return bundled }
         }
-        let dev = URL(fileURLWithPath: "\(NSHomeDirectory())/Projects/BAASCapture/skills/baas-capture/SKILL.md")
-        return fm.fileExists(atPath: dev.path) ? dev : nil
+        let cwd = fm.currentDirectoryPath
+        let candidates = [
+            URL(fileURLWithPath: cwd).appendingPathComponent("../skills/baas-capture/SKILL.md").standardized,
+            URL(fileURLWithPath: cwd).appendingPathComponent("skills/baas-capture/SKILL.md").standardized,
+            URL(fileURLWithPath: "\(NSHomeDirectory())/Projects/BAASCapture/skills/baas-capture/SKILL.md")
+        ]
+        return candidates.first { fm.fileExists(atPath: $0.path) }
     }
 
     func copySkillDocument() {
@@ -235,6 +289,7 @@ final class CaptureViewModel {
 
     func copyAgentWorkflowPrompt() {
         let prompt = WorkflowPromptBuilder.buildAgentPrompt(
+            repoRoot: repoRoot,
             locale: selectedLocale,
             module: selectedModule,
             capturedCount: navigator.capturedCount,
@@ -245,6 +300,95 @@ final class CaptureViewModel {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(prompt, forType: .string)
         showBanner("已复制任务提示词", isError: false)
+    }
+
+    @discardableResult
+    func switchRepo(to rawPath: String) async -> Bool {
+        let norm = EnvironmentSupport.normalizePath(rawPath)
+        guard EnvironmentSupport.isValidBAASRepo(at: norm) else {
+            showBanner("无效仓库：未找到 src/images/*/x_y_range/", isError: true)
+            return false
+        }
+        repoRoot = norm
+        recentRepos = EnvironmentSupport.updateRecentRepos(recentRepos, adding: norm)
+        savePreferences()
+
+        if !backendReady {
+            await start()
+            return true
+        }
+        if let client {
+            if let cfg = try? await client.updateConfig(lastRepo: norm) {
+                resolvedAdbPath = cfg.resolvedAdbPath
+            }
+        }
+        await reloadRepoAndSession()
+        await syncHUDState(applyRemoteControl: false)
+        showBanner("已切换仓库 \(repoShortName)", isError: false)
+        return true
+    }
+
+    func handleDroppedFolderURL(_ url: URL) async {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            showBanner("请拖入 BAAS 仓库文件夹", isError: true)
+            return
+        }
+        _ = await switchRepo(to: url.path)
+    }
+
+    func chooseRepoWithOpenPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 blue_archive_auto_script 仓库目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { _ = await switchRepo(to: url.path) }
+        }
+    }
+
+    func choosePythonWithOpenPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择带 OpenCV 的 Python 可执行文件"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.showsHiddenFiles = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            pythonPath = url.path
+            savePreferences()
+            Task { await start() }
+        }
+    }
+
+    func chooseADBWithOpenPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 adb 可执行文件"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            adbPath = url.path
+            savePreferences()
+            Task { await applyADBPath() }
+        }
+    }
+
+    func applyADBPath() async {
+        savePreferences()
+        guard let client else { return }
+        do {
+            let cfg = try await client.updateConfig(adbPath: adbPath)
+            resolvedAdbPath = cfg.resolvedAdbPath
+            await refreshDevices(probeLocal: false)
+            if devices.isEmpty {
+                await refreshDevices(probeLocal: true)
+            }
+            showBanner("已更新 ADB：\(cfg.resolvedAdbPath)", isError: false)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
     }
 
     func clearCurrentPlan() async {
@@ -306,25 +450,51 @@ final class CaptureViewModel {
     func start() async {
         backendReady = false
         backendError = nil
+        backendErrorIsMissingPython = false
         backendStatusText = "正在启动共享引擎..."
         do {
-            let url = try await processManager.start(
+            let started = try await processManager.start(
                 repoRoot: repoRoot,
                 preferredPython: pythonPath.isEmpty ? nil : pythonPath
             )
-            self.client = BackendClient(baseURL: url)
+            let newClient = BackendClient(baseURL: started.url)
+            self.client = newClient
+            self.resolvedPythonPath = started.pythonPath
             self.backendReady = true
             self.backendStatusText = "就绪"
+
+            // Sync shared config (custom ADB + active repo) so MCP & ADB discovery stay aligned
+            if let cfg = try? await newClient.updateConfig(
+                lastRepo: hasValidRepo ? repoRoot : nil,
+                adbPath: adbPath
+            ) {
+                self.resolvedAdbPath = cfg.resolvedAdbPath
+                // If no local repo was chosen yet, adopt valid lastRepo persisted by another session
+                if !hasValidRepo, !cfg.lastRepo.isEmpty, EnvironmentSupport.isValidBAASRepo(at: cfg.lastRepo) {
+                    self.repoRoot = EnvironmentSupport.normalizePath(cfg.lastRepo)
+                    self.recentRepos = EnvironmentSupport.updateRecentRepos(self.recentRepos, adding: self.repoRoot)
+                    savePreferences()
+                }
+            }
 
             await refreshDevices(probeLocal: false)
             if devices.isEmpty {
                 await refreshDevices(probeLocal: true)
             }
-            await reloadRepoAndSession()
-            await syncHUDState(applyRemoteControl: false)
+            if hasValidRepo {
+                await reloadRepoAndSession()
+                await syncHUDState(applyRemoteControl: false)
+            } else {
+                self.auditSummary = nil
+                self.modules = []
+                self.navigator = SessionNavigator()
+            }
             startHealthPolling()
             startHUDSyncPolling()
         } catch {
+            if let launchErr = error as? BackendLaunchError, case .pythonNotFound = launchErr {
+                backendErrorIsMissingPython = true
+            }
             backendError = error.localizedDescription
             backendStatusText = "引擎启动失败"
         }
@@ -366,6 +536,17 @@ final class CaptureViewModel {
         if applyRemoteControl, let prevSeq = lastSeenControlSeq, state.seq > prevSeq {
             lastSeenControlSeq = state.seq
             lastSeenPlansMtime = state.plansMtime
+            var changedRepo = false
+            if let remoteRepo = state.repo,
+               !remoteRepo.isEmpty,
+               EnvironmentSupport.isValidBAASRepo(at: remoteRepo) {
+                let norm = EnvironmentSupport.normalizePath(remoteRepo)
+                if norm != repoRoot {
+                    repoRoot = norm
+                    recentRepos = EnvironmentSupport.updateRecentRepos(recentRepos, adding: norm)
+                    changedRepo = true
+                }
+            }
             var changedLocaleOrMod = false
             if let loc = state.locale, !loc.isEmpty, loc != selectedLocale {
                 selectedLocale = loc
@@ -379,9 +560,11 @@ final class CaptureViewModel {
                 navigator.gapsOnly = gaps
             }
             savePreferences()
-            if changedLocaleOrMod {
+            if changedRepo {
+                await reloadRepoAndSession()
+            } else if changedLocaleOrMod {
                 await reloadModulesAndTasks()
-            } else {
+            } else if hasValidRepo {
                 await reloadTasks()
             }
             if let targetKey = state.activeKey, !targetKey.isEmpty {
@@ -393,7 +576,7 @@ final class CaptureViewModel {
             return
         }
 
-        if state.plansMtime > lastSeenPlansMtime {
+        if hasValidRepo && state.plansMtime > lastSeenPlansMtime {
             lastSeenPlansMtime = state.plansMtime
             await reloadTasks()
             showBanner("已同步 MCP 清单", isError: false)
@@ -417,6 +600,7 @@ final class CaptureViewModel {
         do {
             let resp = try await client.listDevices(probeLocal: probeLocal)
             self.adbAvailable = resp.adbAvailable
+            self.resolvedAdbPath = resp.adbPath
             self.devices = resp.devices
             if selectedSerial.isEmpty || !resp.devices.contains(where: { $0.serial == selectedSerial }) {
                 if let ready = resp.devices.first(where: \.isReady) {

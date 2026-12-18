@@ -135,6 +135,7 @@ final class BAASCaptureCoreTests: XCTestCase {
 
     func testWorkflowPromptIncludesTargetAndMCPTools() {
         let prompt = WorkflowPromptBuilder.buildAgentPrompt(
+            repoRoot: "/tmp/work/blue_archive_auto_script",
             locale: "Global_ko-kr",
             module: "total_assault",
             capturedCount: 8,
@@ -143,8 +144,67 @@ final class BAASCaptureCoreTests: XCTestCase {
             gitBranch: "feat/global-total-assault-templates"
         )
         XCTAssertTrue(prompt.contains("Global_ko-kr"))
+        XCTAssertTrue(prompt.contains("/tmp/work/blue_archive_auto_script"))
         XCTAssertTrue(prompt.contains("baas_render_contact_sheet"))
         XCTAssertTrue(prompt.contains("baas_apply_and_verify"))
         XCTAssertTrue(prompt.contains("8/13"))
+    }
+
+    func testPortableMCPConfigHasNoHardcodedRepoAndIsValidJSON() throws {
+        let jsonStr = EnvironmentSupport.buildPortableMCPJSON(
+            pythonPath: "/opt/venv/bin/python",
+            mcpScriptPath: "/Applications/BAAS Capture.app/Contents/Resources/backend/mcp_server.py"
+        )
+        XCTAssertFalse(jsonStr.contains("--repo"))
+        let data = try XCTUnwrap(jsonStr.data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let servers = try XCTUnwrap(parsed["mcpServers"] as? [String: Any])
+        let entry = try XCTUnwrap(servers["baas-capture"] as? [String: Any])
+        XCTAssertEqual(entry["command"] as? String, "/opt/venv/bin/python")
+        XCTAssertEqual(entry["args"] as? [String], ["/Applications/BAAS Capture.app/Contents/Resources/backend/mcp_server.py"])
+
+        let cli = EnvironmentSupport.buildClaudeMCPCommand(
+            pythonPath: "/opt/venv/bin/python",
+            mcpScriptPath: "/Applications/BAAS Capture.app/Contents/Resources/backend/mcp_server.py"
+        )
+        XCTAssertTrue(cli.contains("claude mcp add baas-capture --"))
+        XCTAssertFalse(cli.contains("--repo"))
+
+        let pyCmd = EnvironmentSupport.buildPythonSetupCommand()
+        XCTAssertTrue(pyCmd.contains("opencv-python-headless"))
+        XCTAssertTrue(pyCmd.contains("BAASCapture/.venv"))
+    }
+
+    func testRecentReposDedupAndValidRepoDiscovery() throws {
+        let updated = EnvironmentSupport.updateRecentRepos(
+            ["/tmp/b", "/tmp/a", "/tmp/c"],
+            adding: "/tmp/a",
+            limit: 3
+        )
+        XCTAssertEqual(updated, ["/tmp/a", "/tmp/b", "/tmp/c"])
+
+        let capped = EnvironmentSupport.updateRecentRepos(
+            ["/tmp/1", "/tmp/2", "/tmp/3"],
+            adding: "/tmp/4",
+            limit: 3
+        )
+        XCTAssertEqual(capped, ["/tmp/4", "/tmp/1", "/tmp/2"])
+
+        let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fakeRepo = tmpRoot.appendingPathComponent("Projects/demo/blue_archive_auto_script")
+        let xyDir = fakeRepo.appendingPathComponent("src/images/Global_zh-tw/x_y_range")
+        try FileManager.default.createDirectory(at: xyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        XCTAssertTrue(EnvironmentSupport.isValidBAASRepo(at: fakeRepo.path))
+        XCTAssertFalse(EnvironmentSupport.isValidBAASRepo(at: tmpRoot.path))
+
+        let discovered = EnvironmentSupport.discoverBAASRepos(
+            saved: nil,
+            recent: [],
+            envRepo: nil,
+            homeDir: tmpRoot.path
+        )
+        XCTAssertEqual(discovered, [fakeRepo.standardizedFileURL.path])
     }
 }

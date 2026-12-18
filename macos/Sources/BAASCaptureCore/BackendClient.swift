@@ -41,6 +41,17 @@ public actor BackendClient {
         try await get("health")
     }
 
+    public func getConfig() async throws -> BackendConfigResponse {
+        try await get("config")
+    }
+
+    public func updateConfig(lastRepo: String? = nil, adbPath: String? = nil) async throws -> BackendConfigResponse {
+        var payload: [String: Any] = [:]
+        if let lastRepo { payload["lastRepo"] = lastRepo }
+        if let adbPath { payload["adbPath"] = adbPath }
+        return try await post("config", body: payload)
+    }
+
     public func hudState(repoRoot: String) async throws -> HUDStateResponse {
         try await get("hud/state", query: ["repo": repoRoot])
     }

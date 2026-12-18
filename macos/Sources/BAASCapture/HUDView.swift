@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import BAASCaptureCore
 
 /// Restrained macOS developer-tool palette (adaptive light & dark, >= 4.5:1 text contrast).
@@ -81,6 +82,7 @@ struct HUDRootView: View {
     @Bindable var vm: CaptureViewModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var flashOpacity: Double = 0
+    @State private var isDropTargeted = false
 
     private var theme: StudioTheme {
         StudioTheme(isDark: colorScheme == .dark)
@@ -101,9 +103,18 @@ struct HUDRootView: View {
                 Divider().overlay(theme.hairline)
 
                 if let err = vm.backendError {
-                    BackendErrorBanner(theme: theme, error: err) {
-                        Task { await vm.start() }
-                    }
+                    BackendErrorBanner(
+                        theme: theme,
+                        error: err,
+                        isMissingPython: vm.backendErrorIsMissingPython,
+                        onCopySetup: { vm.copyPythonSetupCommand() },
+                        onChoosePython: { vm.choosePythonWithOpenPanel() },
+                        retry: { Task { await vm.start() } }
+                    )
+                } else if !vm.hasValidRepo {
+                    RepoOnboardingSection(vm: vm, theme: theme)
+                    Divider().overlay(theme.hairline)
+                    BottomFooterBar(vm: vm, theme: theme)
                 } else if vm.isMiniMode {
                     MiniMissionStrip(vm: vm, theme: theme)
                 } else {
@@ -123,6 +134,29 @@ struct HUDRootView: View {
             }
             .ignoresSafeArea(.container, edges: .top)
 
+            if isDropTargeted {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(theme.accent.opacity(0.10))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(theme.accent, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    VStack(spacing: 6) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(theme.accentText)
+                        Text("释放以切换 BAAS 仓库")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(theme.textPrimary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(theme.surface.opacity(0.94), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(theme.hairlineStrong))
+                }
+                .padding(6)
+                .allowsHitTesting(false)
+            }
+
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(theme.emerald, lineWidth: 2)
                 .opacity(flashOpacity)
@@ -131,6 +165,9 @@ struct HUDRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(theme.textPrimary)
         .onHover { vm.setHUDHovered($0) }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
         .onChange(of: vm.captureFlashToken) { _, _ in
             flashOpacity = 0.85
             withAnimation(.easeOut(duration: 0.28)) {
@@ -146,6 +183,29 @@ struct HUDRootView: View {
         .sheet(isPresented: $vm.showVerifySheet) {
             VerifyReportSheet(vm: vm)
         }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        let typeId = UTType.fileURL.identifier
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(typeId) }) else {
+            return false
+        }
+        let viewModel = vm
+        provider.loadItem(forTypeIdentifier: typeId, options: nil) { item, _ in
+            let droppedURL: URL?
+            if let data = item as? Data {
+                droppedURL = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let url = item as? URL {
+                droppedURL = url
+            } else {
+                droppedURL = nil
+            }
+            guard let droppedURL else { return }
+            Task { @MainActor in
+                await viewModel.handleDroppedFolderURL(droppedURL)
+            }
+        }
+        return true
     }
 }
 
@@ -1355,9 +1415,91 @@ private struct KeycapPill: View {
     }
 }
 
+private struct RepoOnboardingSection: View {
+    @Bindable var vm: CaptureViewModel
+    let theme: StudioTheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "folder.badge.gearshape")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(theme.accentText)
+                Text("选择 BAAS 仓库")
+                    .font(.system(size: 14, weight: .semibold))
+            }
+
+            Text("选择本地 blue_archive_auto_script 目录，或直接将文件夹拖入此悬浮窗。")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button {
+                    vm.chooseRepoWithOpenPanel()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("选择仓库目录")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                Button("设置") {
+                    vm.showSettingsSheet = true
+                }
+                .controlSize(.small)
+            }
+
+            if !vm.recentRepos.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("最近仓库")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(theme.textMuted)
+                    ForEach(vm.recentRepos.prefix(4), id: \.self) { path in
+                        Button {
+                            Task { _ = await vm.switchRepo(to: path) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "clock")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(theme.textMuted)
+                                Text(path)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(theme.hairline))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            Spacer()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
 private struct BackendErrorBanner: View {
     let theme: StudioTheme
     let error: String
+    let isMissingPython: Bool
+    let onCopySetup: () -> Void
+    let onChoosePython: () -> Void
     let retry: () -> Void
 
     var body: some View {
@@ -1372,9 +1514,19 @@ private struct BackendErrorBanner: View {
                 .font(.system(size: 12))
                 .foregroundStyle(theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("重试", action: retry)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+
+            HStack(spacing: 6) {
+                Button("重试", action: retry)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+
+                if isMissingPython {
+                    Button("复制建环境命令", action: onCopySetup)
+                        .controlSize(.small)
+                    Button("选择 Python", action: onChoosePython)
+                        .controlSize(.small)
+                }
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

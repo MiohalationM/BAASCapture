@@ -265,17 +265,89 @@ class BackendTests(unittest.TestCase):
 
         self.assertIsNone(adb_manager.decode_raw_screencap(b"corrupt"))
 
+    def test_find_adb_binary_prefers_custom_and_env_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_adb = os.path.join(tmp, "adb")
+            with open(fake_adb, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\necho ok\n")
+            os.chmod(fake_adb, 0o755)
+
+            self.assertEqual(adb_manager.find_adb_binary(custom_adb=fake_adb), os.path.abspath(fake_adb))
+
+            prev_custom = adb_manager.get_custom_adb_path()
+            prev_env = os.environ.get("BAAS_CAPTURE_ADB")
+            try:
+                adb_manager.set_custom_adb_path("")
+                os.environ["BAAS_CAPTURE_ADB"] = fake_adb
+                self.assertEqual(adb_manager.find_adb_binary(), os.path.abspath(fake_adb))
+            finally:
+                adb_manager.set_custom_adb_path(prev_custom)
+                if prev_env is None:
+                    os.environ.pop("BAAS_CAPTURE_ADB", None)
+                else:
+                    os.environ["BAAS_CAPTURE_ADB"] = prev_env
+
+    def test_repo_local_guides_overlay_and_mcp_last_repo_fallback(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "baas_repo")
+            xy_dir = os.path.join(repo, "src", "images", "Global_zh-tw", "x_y_range")
+            os.makedirs(xy_dir)
+            with open(os.path.join(xy_dir, "raid_demo.py"), "w", encoding="utf-8") as f:
+                f.write(
+                    'prefix = "raid_demo"\n'
+                    'path = "raid_demo"\n'
+                    "x_y_range = {'entry': (10, 10, 110, 40)}\n"
+                )
+            with open(os.path.join(repo, ".baas-capture-guides.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "raid_demo": {
+                            "displayName": "演示活动",
+                            "priority": "P1",
+                            "items": {
+                                "entry": {
+                                    "order": 1,
+                                    "group": "活动入口",
+                                    "title": "活动主页标题",
+                                    "instruction": "进入活动主页后拍摄",
+                                }
+                            },
+                        }
+                    },
+                    f,
+                )
+
+            self.assertTrue(baas_scanner.validate_baas_repo(repo)["valid"])
+            self.assertFalse(baas_scanner.validate_baas_repo(tmp)["valid"])
+
+            tasks_doc = baas_scanner.get_module_tasks(repo, "Global_zh-tw", "raid_demo")
+            self.assertEqual(tasks_doc["displayName"], "演示活动")
+            self.assertEqual(tasks_doc["tasks"][0]["title"], "活动主页标题")
+
+            # MCP without --repo resolves dynamically from config.json lastRepo saved by HUD
+            sess_root = os.path.join(tmp, "appdata", "sessions")
+            ctx = server.AppContext(default_repo="", sessions_root=sess_root)
+            ctx.register_repo(repo, persist=True)
+
+            disp = mcp_server.MCPDispatcher(default_repo="", sessions_root=sess_root)
+            prev_env = os.environ.pop("BAAS_REPO_ROOT", None)
+            try:
+                audit = disp.call_tool("baas_audit_repo", {})
+                self.assertTrue(audit["valid"])
+                self.assertEqual(audit["repoRoot"], os.path.abspath(repo))
+            finally:
+                if prev_env is not None:
+                    os.environ["BAAS_REPO_ROOT"] = prev_env
+
     def test_verify_module_with_baas_real_repo_no_logger_crash(self):
-        repo = os.environ.get(
-            "BAAS_TEST_REPO",
-            os.path.expanduser("~/Projects/BAAlis/blue_archive_auto_script"),
-        )
-        if not os.path.isdir(repo):
-            self.skipTest("BAAS repo not present")
+        repo = os.environ.get("BAAS_TEST_REPO", "").strip()
+        if not repo or not os.path.isdir(repo):
+            self.skipTest("Set BAAS_TEST_REPO to run live BAAS repo verification test")
         report = image_ops.verify_module_with_baas(repo, "Global_en-us", "total_assault", raw_dir=None)
         self.assertIn("rows", report)
         self.assertEqual(len(report["rows"]), 13)
-        # Global_en-us currently has 12 valid PNGs + 1 underscore-named total_assault_result.png
         loaded_count = sum(1 for r in report["rows"] if r["loaded"])
         self.assertGreaterEqual(loaded_count, 12)
 

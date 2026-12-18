@@ -163,6 +163,18 @@ struct DeviceSelectorPopover: View {
             }
             .buttonStyle(.plain)
             .disabled(vm.isScanningDevices)
+
+            if !vm.adbAvailable {
+                Text("未检测到 adb，可在设置中手动指定路径")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.amber)
+            } else if !vm.resolvedAdbPath.isEmpty {
+                Text("ADB · \(vm.resolvedAdbPath)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(theme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
         }
         .padding(12)
         .frame(width: 300)
@@ -425,18 +437,18 @@ struct SettingsSheet: View {
                         .foregroundStyle(theme.textMuted)
 
                     HStack(spacing: 6) {
-                        Button("复制 MCP 配置") {
+                        Button("复制 MCP JSON") {
                             vm.copyMCPConfigSnippet()
                         }
                         .controlSize(.small)
 
-                        Button("复制 Skill 文档") {
-                            vm.copySkillDocument()
+                        Button("Claude CLI") {
+                            vm.copyClaudeMCPCommand()
                         }
                         .controlSize(.small)
 
-                        Button("复制任务提示词") {
-                            vm.copyAgentWorkflowPrompt()
+                        Button("复制 Skill") {
+                            vm.copySkillDocument()
                         }
                         .controlSize(.small)
 
@@ -446,40 +458,101 @@ struct SettingsSheet: View {
                         .controlSize(.small)
                     }
 
+                    Text("MCP 配置不绑定仓库路径，自动跟随当前工作区或 HUD 仓库。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(theme.textMuted)
+
                     HStack(spacing: 6) {
                         Text("BAAS 仓库")
                             .font(.system(size: 11.5))
                             .foregroundStyle(theme.textSecondary)
                             .frame(width: 62, alignment: .leading)
-                        TextField("仓库路径", text: $vm.repoRoot)
+                        TextField("拖入文件夹或点击选择", text: $vm.repoRoot)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
-                        Button("选择") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseDirectories = true
-                            panel.canChooseFiles = false
-                            if panel.runModal() == .OK, let url = panel.url {
-                                vm.repoRoot = url.path
-                                vm.savePreferences()
-                                Task { await vm.reloadRepoAndSession() }
+                            .onSubmit {
+                                Task { _ = await vm.switchRepo(to: vm.repoRoot) }
                             }
+                        if vm.recentRepos.count > 1 {
+                            Menu {
+                                ForEach(vm.recentRepos, id: \.self) { path in
+                                    Button(path) {
+                                        Task { _ = await vm.switchRepo(to: path) }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .font(.system(size: 11))
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("最近仓库")
+                        }
+                        Button("选择") {
+                            vm.chooseRepoWithOpenPanel()
                         }
                         .controlSize(.small)
                     }
 
-                    HStack(spacing: 6) {
-                        Text("Python")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(theme.textSecondary)
-                            .frame(width: 62, alignment: .leading)
-                        TextField("自动检测", text: $vm.pythonPath)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                        Button("重启后端") {
-                            vm.savePreferences()
-                            Task { await vm.start() }
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("Python")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(theme.textSecondary)
+                                .frame(width: 62, alignment: .leading)
+                            TextField("自动检测", text: $vm.pythonPath)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                            Button("选择") {
+                                vm.choosePythonWithOpenPanel()
+                            }
+                            .controlSize(.small)
+                            Button("重启") {
+                                vm.savePreferences()
+                                Task { await vm.start() }
+                            }
+                            .controlSize(.small)
                         }
-                        .controlSize(.small)
+                        if vm.pythonPath.isEmpty && !vm.resolvedPythonPath.isEmpty {
+                            Text("当前使用：\(vm.resolvedPythonPath)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.leading, 68)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("ADB")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(theme.textSecondary)
+                                .frame(width: 62, alignment: .leading)
+                            TextField("自动检测", text: $vm.adbPath)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .onSubmit {
+                                    Task { await vm.applyADBPath() }
+                                }
+                            Button("选择") {
+                                vm.chooseADBWithOpenPanel()
+                            }
+                            .controlSize(.small)
+                            Button("应用") {
+                                Task { await vm.applyADBPath() }
+                            }
+                            .controlSize(.small)
+                        }
+                        if vm.adbPath.isEmpty && !vm.resolvedAdbPath.isEmpty {
+                            Text("当前使用：\(vm.resolvedAdbPath)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.leading, 68)
+                        }
                     }
                 }
 
@@ -498,7 +571,7 @@ struct SettingsSheet: View {
             }
             .padding(16)
         }
-        .frame(width: 470, height: 520)
+        .frame(width: 490, height: 575)
         .background(theme.canvas)
         .foregroundStyle(theme.textPrimary)
         .onDisappear { stopRecording() }

@@ -25,9 +25,11 @@ the AI handles gap auditing, capture orchestration, pixel-tight cropping,
 
 ## End-to-End MCP Workflow
 
-### 1. Audit & Branch Hygiene
+### 1. Audit, Workspace & Branch Hygiene
+- MCP tools resolve `repo` automatically (`repo` arg → `BAAS_REPO_ROOT` → active HUD repo in `config.json` → cwd). When working across multiple forks or git worktrees, pass `repo` explicitly and optionally call `baas_switch_hud(repo="/abs/path")` to sync the HUD window.
 - Call `baas_audit_repo` to inspect real missing, size-mismatched, and underscore-violating templates across all 5 servers (`CN`, `JP`, `Global_en-us`, `Global_zh-tw`, `Global_ko-kr`).
 - Call `baas_git_status` before modifying any repo files. If the active branch belongs to another PR, call `baas_git_checkout(branch="feat/...", createFrom="origin/master")` on a clean working tree.
+- Repositories may optionally include `.baas-capture-guides.json` at the repo root to provide custom default capture instructions without modifying BAAS Capture.
 
 ### 2. Orchestrate Live Capture in the HUD
 - Inspect the target module with `baas_list_tasks(locale, module)` and read the relevant `module/<name>.py` to verify real UI flow and click coordinates.

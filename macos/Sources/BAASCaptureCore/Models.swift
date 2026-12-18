@@ -351,8 +351,16 @@ public struct CropApplyResponse: Codable, Sendable, Equatable {
     public let result: CropApplyResult
 }
 
+public struct BackendConfigResponse: Codable, Sendable, Equatable {
+    public let lastRepo: String
+    public let recentRepos: [String]
+    public let adbPath: String
+    public let resolvedAdbPath: String
+}
+
 public struct HUDStateResponse: Codable, Sendable, Equatable {
     public let seq: Int
+    public let repo: String?
     public let locale: String?
     public let module: String?
     public let gapsOnly: Bool?

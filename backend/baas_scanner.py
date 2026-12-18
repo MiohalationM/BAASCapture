@@ -25,12 +25,79 @@ REFERENCE_PRIORITY = {
 }
 
 
-def load_guides() -> Dict[str, dict]:
+def _merge_guide_dicts(base: Dict[str, dict], overlay: Dict[str, dict]) -> Dict[str, dict]:
+    merged: Dict[str, dict] = {}
+    for mod_id, mod_val in base.items():
+        if isinstance(mod_val, dict):
+            entry = dict(mod_val)
+            if isinstance(mod_val.get("items"), dict):
+                entry["items"] = {
+                    k: dict(v) if isinstance(v, dict) else v for k, v in mod_val["items"].items()
+                }
+            merged[mod_id] = entry
+    for mod_id, mod_val in overlay.items():
+        if not isinstance(mod_val, dict):
+            continue
+        existing = merged.get(mod_id, {})
+        combined = dict(existing)
+        for field in ("displayName", "priority"):
+            if field in mod_val and mod_val[field]:
+                combined[field] = mod_val[field]
+        items = dict(existing.get("items", {})) if isinstance(existing.get("items"), dict) else {}
+        if isinstance(mod_val.get("items"), dict):
+            for k, item_val in mod_val["items"].items():
+                if isinstance(item_val, dict):
+                    prev_item = dict(items.get(k, {})) if isinstance(items.get(k), dict) else {}
+                    prev_item.update(item_val)
+                    items[k] = prev_item
+        combined["items"] = items
+        merged[mod_id] = combined
+    return merged
+
+
+def load_guides(repo_root: Optional[str] = None) -> Dict[str, dict]:
+    """Load bundled guides.json and optionally merge repo-local .baas-capture-guides.json."""
+    guides: Dict[str, dict] = {}
     guides_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guides.json")
-    if not os.path.isfile(guides_path):
-        return {}
-    with open(guides_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    if os.path.isfile(guides_path):
+        try:
+            with open(guides_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                guides = data
+        except Exception:
+            guides = {}
+
+    if repo_root:
+        repo_guides = os.path.join(repo_root, ".baas-capture-guides.json")
+        if os.path.isfile(repo_guides):
+            try:
+                with open(repo_guides, "r", encoding="utf-8") as f:
+                    overlay = json.load(f)
+                if isinstance(overlay, dict):
+                    guides = _merge_guide_dicts(guides, overlay)
+            except Exception:
+                pass
+    return guides
+
+
+def validate_baas_repo(repo_root: str) -> Dict[str, object]:
+    """Verify whether a directory is a valid blue_archive_auto_script checkout."""
+    cleaned = (repo_root or "").strip()
+    if not cleaned:
+        return {"valid": False, "repoRoot": "", "locales": [], "error": "仓库路径为空"}
+    abs_root = os.path.abspath(os.path.expanduser(cleaned))
+    if not os.path.isdir(abs_root):
+        return {"valid": False, "repoRoot": abs_root, "locales": [], "error": "目录不存在"}
+    locales = list_locales(abs_root)
+    if not locales:
+        return {
+            "valid": False,
+            "repoRoot": abs_root,
+            "locales": [],
+            "error": "未找到 src/images/<locale>/x_y_range/ 目录",
+        }
+    return {"valid": True, "repoRoot": abs_root, "locales": locales, "error": None}
 
 
 def parse_xy_range_file(py_path: str) -> Optional[Dict[str, object]]:
@@ -201,7 +268,7 @@ def find_reference_template(
 
 def list_modules_with_audit(repo_root: str, locale: str) -> List[Dict[str, object]]:
     """List all modules for a locale with live AGENTS.md gap counts."""
-    guides = load_guides()
+    guides = load_guides(repo_root)
     modules: List[Dict[str, object]] = []
     for mod_id, py_path in iter_xy_range_modules(repo_root, locale):
         parsed = parse_xy_range_file(py_path)
@@ -312,7 +379,7 @@ def get_module_tasks(repo_root: str, locale: str, module_id: str) -> Dict[str, o
     if not parsed:
         raise FileNotFoundError("x_y_range file not found or invalid: %s" % py_path)
 
-    guides = load_guides()
+    guides = load_guides(repo_root)
     mod_guide = guides.get(module_id, {})
     items_guide = mod_guide.get("items", {})
     tpl_dir = os.path.join(repo_root, "src", "images", locale, parsed["path"])
