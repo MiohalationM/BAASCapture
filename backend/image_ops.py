@@ -8,6 +8,33 @@ import cv2
 import numpy as np
 
 
+def imread_unicode(path: str, flags: int = cv2.IMREAD_COLOR) -> Optional[np.ndarray]:
+    """Read an image safely even when Windows paths contain non-ASCII characters."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        buf = np.fromfile(path, dtype=np.uint8)
+        if buf.size == 0:
+            return None
+        return cv2.imdecode(buf, flags)
+    except Exception:
+        return None
+
+
+def imwrite_unicode(path: str, img: np.ndarray, params: Optional[List[int]] = None) -> bool:
+    """Write a PNG image safely even when Windows paths contain non-ASCII characters."""
+    ext = os.path.splitext(path)[1] or ".png"
+    ok, encoded = cv2.imencode(ext, img, params or [])
+    if not ok:
+        return False
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(encoded.tobytes())
+    return True
+
+
 def evaluate_capture_quality(
     img: np.ndarray,
     box: Tuple[int, int, int, int],
@@ -63,7 +90,7 @@ def evaluate_capture_quality(
         )
 
     if ref_luma is None and ref_path and os.path.isfile(ref_path):
-        ref_im = cv2.imread(ref_path, cv2.IMREAD_COLOR)
+        ref_im = imread_unicode(ref_path, cv2.IMREAD_COLOR)
         if ref_im is not None and ref_im.size > 0:
             ref_luma = float(np.mean(cv2.cvtColor(ref_im, cv2.COLOR_BGR2GRAY)))
     if ref_luma is not None and ref_luma > 90.0 and roi_luma < ref_luma * 0.62:
@@ -131,13 +158,13 @@ def render_preview_artifacts(
     focus = img[fy1:fy2, fx1:fx2].copy()
     cv2.rectangle(focus, (x1 - fx1, y1 - fy1), (x2 - fx1 - 1, y2 - fy1 - 1), (250, 185, 18), 1)
     focus_path = os.path.join(preview_dir, key + "_focus.png")
-    cv2.imwrite(focus_path, focus, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    imwrite_unicode(focus_path, focus, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
     # 2. Full thumbnail (320x180 for Retina display) — draw rectangle AFTER downscale to avoid copying full 1280x720!
     thumb = cv2.resize(img, (320, 180), interpolation=cv2.INTER_AREA)
     cv2.rectangle(thumb, (x1 // 4, y1 // 4), (x2 // 4, y2 // 4), (94, 214, 52), 2)
     thumb_path = os.path.join(preview_dir, key + "_thumb.png")
-    cv2.imwrite(thumb_path, thumb, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    imwrite_unicode(thumb_path, thumb, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
     loupe_path = os.path.join(preview_dir, key + "_loupe.png")
     if render_loupe:
@@ -164,7 +191,7 @@ def render_loupe_from_array(
     label_y = y1 - 8 if y1 > 28 else min(h - 10, y2 + 22)
     cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3, cv2.LINE_AA)
     cv2.putText(loupe, label, (max(8, x1), label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (94, 214, 52), 1, cv2.LINE_AA)
-    cv2.imwrite(loupe_path, loupe, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    imwrite_unicode(loupe_path, loupe, [cv2.IMWRITE_PNG_COMPRESSION, 1])
     return loupe_path
 
 
@@ -173,7 +200,7 @@ def ensure_loupe_artifact(raw_path: str, loupe_path: str, box: Tuple[int, int, i
     if os.path.isfile(loupe_path) and os.path.isfile(raw_path):
         if os.path.getmtime(loupe_path) >= os.path.getmtime(raw_path):
             return loupe_path
-    img = cv2.imread(raw_path, cv2.IMREAD_COLOR)
+    img = imread_unicode(raw_path, cv2.IMREAD_COLOR)
     if img is None:
         raise FileNotFoundError("Raw capture missing: %s" % raw_path)
     return render_loupe_from_array(img, box, loupe_path, key)
@@ -215,7 +242,7 @@ def render_session_contact_sheet(
 
         fp = cap.get("focusPath", "")
         if fp and os.path.isfile(fp):
-            fim = cv2.imread(fp, cv2.IMREAD_COLOR)
+            fim = imread_unicode(fp, cv2.IMREAD_COLOR)
             if fim is not None:
                 fh, fw = fim.shape[:2]
                 sc = min(1.0, 620.0 / fw, (row_h - 16.0) / fh)
@@ -225,13 +252,13 @@ def render_session_contact_sheet(
 
         tp = cap.get("thumbPath", "")
         if tp and os.path.isfile(tp):
-            tim = cv2.imread(tp, cv2.IMREAD_COLOR)
+            tim = imread_unicode(tp, cv2.IMREAD_COLOR)
             if tim is not None:
                 tr = cv2.resize(tim, (168, 94), interpolation=cv2.INTER_AREA)
                 canvas[y + 9 : y + 9 + 94, 996 : 996 + 168] = tr
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    cv2.imwrite(out_path, canvas, [cv2.IMWRITE_PNG_COMPRESSION, 3])
+    imwrite_unicode(out_path, canvas, [cv2.IMWRITE_PNG_COMPRESSION, 3])
     return {"path": out_path, "count": len(keys), "keys": keys}
 
 
@@ -243,7 +270,7 @@ def suggest_tight_box(
     search_pad_y: int = 28,
 ) -> Dict[str, object]:
     """Compute a pixel-tight (x1, y1, x2, y2) crop box around text/icon foreground near seed_box."""
-    img = cv2.imread(raw_path, cv2.IMREAD_COLOR)
+    img = imread_unicode(raw_path, cv2.IMREAD_COLOR)
     if img is None or img.shape != (720, 1280, 3):
         raise ValueError("Raw image must be (720, 1280, 3)")
 
@@ -334,7 +361,7 @@ def apply_crop_to_repo(
 
     if "_" in key:
         raise ValueError("Template key must not contain underscores (AGENTS.md 5.4): %s" % key)
-    img = cv2.imread(raw_path, cv2.IMREAD_UNCHANGED)
+    img = imread_unicode(raw_path, cv2.IMREAD_UNCHANGED)
     if img is None or img.shape != (720, 1280, 3):
         raise ValueError("Raw capture must be (720, 1280, 3), got %s" % (None if img is None else img.shape))
 
@@ -345,7 +372,7 @@ def apply_crop_to_repo(
     crop = img[y1:y2, x1:x2]
     os.makedirs(tpl_dir, exist_ok=True)
     out_path = os.path.join(tpl_dir, key + ".png")
-    cv2.imwrite(out_path, crop, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+    imwrite_unicode(out_path, crop, [cv2.IMWRITE_PNG_COMPRESSION, 6])
     update_xy_range_box(xy_range_file, key, (x1, y1, x2, y2))
 
     return {
@@ -431,7 +458,7 @@ def verify_module_with_baas(
     if raw_dir and os.path.isdir(raw_dir):
         for fname in sorted(os.listdir(raw_dir)):
             if fname.endswith(".png"):
-                im = cv2.imread(os.path.join(raw_dir, fname), cv2.IMREAD_COLOR)
+                im = imread_unicode(os.path.join(raw_dir, fname), cv2.IMREAD_COLOR)
                 if im is not None and im.shape == (720, 1280, 3):
                     raw_frames[fname[:-4]] = im
 
@@ -463,7 +490,7 @@ def verify_module_with_baas(
             rows.append(row)
             continue
 
-        im = cv2.imread(tpl_path, cv2.IMREAD_UNCHANGED)
+        im = imread_unicode(tpl_path, cv2.IMREAD_UNCHANGED)
         exp_w, exp_h = box[2] - box[0], box[3] - box[1]
         if im is not None and im.ndim == 3 and im.shape[2] == 3 and (im.shape[1], im.shape[0]) == (exp_w, exp_h):
             row["dimOk"] = True

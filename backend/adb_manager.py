@@ -118,14 +118,21 @@ def find_adb_binary(
         prog_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
         if local_app:
             candidates.append(os.path.join(local_app, "Android", "Sdk", "platform-tools", "adb.exe"))
+        for base_dir in (prog_files, r"D:\Program Files", r"D:"):
+            candidates.extend(
+                [
+                    os.path.join(base_dir, "Netease", "MuMuPlayerGlobal-12.0", "shell", "adb.exe"),
+                    os.path.join(base_dir, "Netease", "MuMuPlayer-12.0", "shell", "adb.exe"),
+                    os.path.join(base_dir, "Netease", "MuMu Player 12", "shell", "adb.exe"),
+                    os.path.join(base_dir, "BlueStacks_nxt", "HD-Adb.exe"),
+                ]
+            )
         candidates.extend(
             [
-                os.path.join(prog_files, "Netease", "MuMuPlayerGlobal-12.0", "shell", "adb.exe"),
-                os.path.join(prog_files, "Netease", "MuMuPlayer-12.0", "shell", "adb.exe"),
-                os.path.join(prog_files, "Netease", "MuMu Player 12", "shell", "adb.exe"),
                 r"C:\LDPlayer\LDPlayer9\adb.exe",
+                r"D:\LDPlayer\LDPlayer9\adb.exe",
                 r"C:\LDPlayer\LDPlayer4.0\adb.exe",
-                os.path.join(prog_files, "BlueStacks_nxt", "HD-Adb.exe"),
+                r"D:\LDPlayer\LDPlayer4.0\adb.exe",
                 os.path.join(prog_x86, "Nox", "bin", "nox_adb.exe"),
             ]
         )
@@ -145,12 +152,20 @@ def find_adb_binary(
     return exe_name
 
 
+_SUBPROCESS_KWARGS: Dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if sys.platform == "win32"
+    else {}
+)
+
+
 def _run(cmd: List[str], timeout: float = 10.0, binary: bool = False):
     res = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=timeout,
+        **_SUBPROCESS_KWARGS,
     )
     if binary:
         return res.returncode, res.stdout, res.stderr.decode("utf-8", errors="replace").strip()

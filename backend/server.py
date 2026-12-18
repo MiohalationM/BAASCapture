@@ -251,6 +251,13 @@ class SessionStore:
         os.replace(tmp, p)
 
 
+_SUBPROCESS_KWARGS: Dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if sys.platform == "win32"
+    else {}
+)
+
+
 def get_git_status(repo_root: str) -> Dict[str, Any]:
     """Read current branch, local branch list, and working tree status without mutating the repo."""
     if not repo_root or not os.path.isdir(repo_root):
@@ -261,6 +268,7 @@ def get_git_status(repo_root: str) -> Dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=3.0,
+            **_SUBPROCESS_KWARGS,
         )
         if br.returncode != 0:
             return {"isGit": False, "branch": "", "branches": [], "dirtyCount": 0, "dirtyFiles": []}
@@ -270,6 +278,7 @@ def get_git_status(repo_root: str) -> Dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=3.0,
+            **_SUBPROCESS_KWARGS,
         )
         lines = [ln for ln in st.stdout.decode("utf-8", errors="replace").splitlines() if ln.strip()]
         bl = subprocess.run(
@@ -277,6 +286,7 @@ def get_git_status(repo_root: str) -> Dict[str, Any]:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=3.0,
+            **_SUBPROCESS_KWARGS,
         )
         branches = [
             b.strip() for b in bl.stdout.decode("utf-8", errors="replace").splitlines() if b.strip()
@@ -307,7 +317,13 @@ def checkout_git_branch(repo_root: str, branch: str, create_from: Optional[str] 
         cmd = ["git", "-C", repo_root, "checkout", "-b", branch, create_from]
     else:
         cmd = ["git", "-C", repo_root, "checkout", branch]
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10.0)
+    res = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=10.0,
+        **_SUBPROCESS_KWARGS,
+    )
     out = (res.stdout + res.stderr).decode("utf-8", errors="replace").strip()
     if res.returncode != 0:
         raise RuntimeError(out or "git checkout failed")
@@ -336,7 +352,7 @@ class AppContext:
         if cached is not None:
             return cached
         import cv2
-        im = cv2.imread(ref_path, cv2.IMREAD_COLOR)
+        im = _image_ops().imread_unicode(ref_path, cv2.IMREAD_COLOR)
         if im is None or im.size == 0:
             return None
         luma = float(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).mean())
@@ -363,9 +379,11 @@ class AppContext:
         abs_p = os.path.abspath(path)
         if not abs_p.lower().endswith(".png") or not os.path.isfile(abs_p):
             return False
+        norm_p = os.path.normcase(abs_p)
         for root in self.allowed_image_roots:
             try:
-                if os.path.commonpath([abs_p, root]) == root:
+                norm_root = os.path.normcase(os.path.abspath(root))
+                if os.path.commonpath([norm_p, norm_root]) == norm_root:
                     return True
             except ValueError:
                 continue
@@ -613,7 +631,7 @@ def make_handler(ctx: AppContext):
                     img = adb_manager.capture_lossless_bgr(serial)
                     raw_path = os.path.join(sess_dir, "raw", safe_segment(key) + ".png")
                     # Lossless PNG level 1 (~28ms vs ~160ms at level 6, bit-for-bit identical pixels)
-                    cv2.imwrite(raw_path, img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                    _image_ops().imwrite_unicode(raw_path, img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
                     box: Tuple[int, int, int, int] = tuple(task["box"])
                     ref_path = task["reference"]["path"] if task.get("reference") else None
@@ -845,6 +863,13 @@ def _start_parent_watchdog(parent_pid: int, server: ThreadingHTTPServer) -> None
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     parser = argparse.ArgumentParser(description="BAAS Capture shared HTTP backend")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 chooses a free localhost port")

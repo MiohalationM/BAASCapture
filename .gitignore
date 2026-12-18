@@ -11,6 +11,9 @@ DerivedData/
 /build/
 /macos/.build/
 /macos/build/
+/windows/**/bin/
+/windows/**/obj/
+/windows/.vs/
 /dist/
 *.xcresult
 *.xcarchive

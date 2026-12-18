@@ -1,0 +1,236 @@
+<Window x:Class="BAASCapture.Views.LoupeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="大图检视"
+        Width="672"
+        Height="464"
+        ResizeMode="NoResize"
+        WindowStyle="SingleBorderWindow"
+        AllowsTransparency="False"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        Topmost="True"
+        Background="Transparent"
+        FontFamily="{StaticResource UiFont}"
+        Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        Closing="Window_Closing">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="0"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Grid Background="{DynamicResource ThemeBackdropRootBrush}" Margin="0">
+        <Grid Margin="14,12,14,12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="360" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Top Header Bar (Draggable) -->
+            <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="TitleText" FontSize="13" FontWeight="SemiBold" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="KeyText" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{DynamicResource ThemeTextMutedBrush}" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <Button x:Name="CropToggleButton"
+                        Grid.Column="1"
+                        Style="{StaticResource SecondaryChipButton}"
+                        Height="26"
+                        Margin="6,0,0,0"
+                        Click="CropToggleButton_Click">
+                    <TextBlock x:Name="CropToggleText" Text="裁剪框" FontSize="11.5" />
+                </Button>
+
+                <Button Grid.Column="2"
+                        Style="{StaticResource SecondaryChipButton}"
+                        Height="26"
+                        Margin="6,0,0,0"
+                        Click="RetakeButton_Click">
+                    <TextBlock Text="重拍" FontSize="11.5" />
+                </Button>
+
+                <Button Grid.Column="3"
+                        Style="{StaticResource SecondaryChipButton}"
+                        Height="26"
+                        Margin="6,0,0,0"
+                        Click="CloseButton_Click">
+                    <TextBlock Text="关闭" FontSize="11.5" />
+                </Button>
+            </Grid>
+
+            <!-- 640x360 Exact 0.5x Interactive Canvas -->
+            <Border Grid.Row="1"
+                    Width="640"
+                    Height="360"
+                    CornerRadius="7"
+                    ClipToBounds="True"
+                    Background="{DynamicResource ThemePreviewWellBrush}"
+                    BorderBrush="{DynamicResource ThemeHairlineStrongBrush}"
+                    BorderThickness="1"
+                    HorizontalAlignment="Center">
+                <Grid x:Name="ImageStageGrid"
+                      Width="640"
+                      Height="360"
+                      Background="Transparent"
+                      Cursor="Cross"
+                      MouseMove="ImageStage_MouseMove"
+                      MouseLeave="ImageStage_MouseLeave"
+                      MouseLeftButtonDown="ImageStage_MouseLeftButtonDown"
+                      MouseLeftButtonUp="ImageStage_MouseLeftButtonUp">
+
+                    <Image x:Name="LoupeImage"
+                           Width="640"
+                           Height="360"
+                           Stretch="Fill"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+
+                    <TextBlock x:Name="EmptyStateText"
+                               Text="暂无截图"
+                               FontSize="12.5"
+                               Foreground="{DynamicResource ThemeTextMutedBrush}"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               Visibility="Collapsed" />
+
+                    <!-- Crosshair & Crop Overlay Canvas -->
+                    <Canvas x:Name="OverlayCanvas"
+                            Width="640"
+                            Height="360"
+                            IsHitTestVisible="False">
+                        <Line x:Name="CrosshairV"
+                              Y1="0" Y2="360"
+                              Stroke="{DynamicResource ThemeAccentTextBrush}"
+                              StrokeThickness="1"
+                              Opacity="0.72"
+                              Visibility="Collapsed" />
+                        <Line x:Name="CrosshairH"
+                              X1="0" X2="640"
+                              Stroke="{DynamicResource ThemeAccentTextBrush}"
+                              StrokeThickness="1"
+                              Opacity="0.72"
+                              Visibility="Collapsed" />
+                        <Border x:Name="CropRectVisual"
+                                BorderBrush="{DynamicResource ThemeEmeraldBrush}"
+                                BorderThickness="1.5"
+                                Background="#1A2FCE71"
+                                Visibility="Collapsed" />
+                    </Canvas>
+                </Grid>
+            </Border>
+
+            <!-- Bottom Status / Crop Nudge Bar -->
+            <Grid Grid.Row="2" Margin="0,10,0,0" Height="28">
+                <!-- Normal Inspect Bar -->
+                <Grid x:Name="InspectBar">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel x:Name="HoverReadoutStack" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed">
+                        <Border x:Name="ColorSwatchBorder"
+                                Width="13" Height="13"
+                                CornerRadius="3"
+                                BorderBrush="{DynamicResource ThemeHairlineStrongBrush}"
+                                BorderThickness="1"
+                                Margin="0,0,7,0"
+                                VerticalAlignment="Center" />
+                        <TextBlock x:Name="HoverCoordsRgbText"
+                                   FontFamily="{StaticResource MonoFont}"
+                                   FontSize="11"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="IdleInfoText"
+                               Grid.Column="0"
+                               FontFamily="{StaticResource MonoFont}"
+                               FontSize="11"
+                               Foreground="{DynamicResource ThemeTextSecondaryBrush}"
+                               VerticalAlignment="Center" />
+
+                    <TextBlock x:Name="InspectRightHintText"
+                               Grid.Column="2"
+                               FontSize="10.5"
+                               Foreground="{DynamicResource ThemeTextMutedBrush}"
+                               VerticalAlignment="Center" />
+                </Grid>
+
+                <!-- Crop Nudge Bar -->
+                <Grid x:Name="CropBar" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- x1 -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="x1" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource ThemeTextMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBox x:Name="BoxX1Input" Style="{StaticResource ModernTextBox}" Width="46" Height="25" TextChanged="CoordInput_TextChanged" />
+                        <Button Content="-" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="x1:-1" Click="NudgeButton_Click" />
+                        <Button Content="+" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="x1:1" Click="NudgeButton_Click" />
+                    </StackPanel>
+
+                    <!-- y1 -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="y1" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource ThemeTextMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBox x:Name="BoxY1Input" Style="{StaticResource ModernTextBox}" Width="46" Height="25" TextChanged="CoordInput_TextChanged" />
+                        <Button Content="-" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="y1:-1" Click="NudgeButton_Click" />
+                        <Button Content="+" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="y1:1" Click="NudgeButton_Click" />
+                    </StackPanel>
+
+                    <!-- x2 -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="x2" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource ThemeTextMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBox x:Name="BoxX2Input" Style="{StaticResource ModernTextBox}" Width="46" Height="25" TextChanged="CoordInput_TextChanged" />
+                        <Button Content="-" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="x2:-1" Click="NudgeButton_Click" />
+                        <Button Content="+" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="x2:1" Click="NudgeButton_Click" />
+                    </StackPanel>
+
+                    <!-- y2 -->
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock Text="y2" FontFamily="{StaticResource MonoFont}" FontSize="10.5" Foreground="{DynamicResource ThemeTextMutedBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBox x:Name="BoxY2Input" Style="{StaticResource ModernTextBox}" Width="46" Height="25" TextChanged="CoordInput_TextChanged" />
+                        <Button Content="-" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="y2:-1" Click="NudgeButton_Click" />
+                        <Button Content="+" Style="{StaticResource SecondaryChipButton}" Width="20" Height="25" Padding="0" Margin="2,0,0,0" Tag="y2:1" Click="NudgeButton_Click" />
+                    </StackPanel>
+
+                    <TextBlock x:Name="CropSizeText"
+                               Grid.Column="4"
+                               FontFamily="{StaticResource MonoFont}"
+                               FontSize="11"
+                               Foreground="{DynamicResource ThemeTextMutedBrush}"
+                               VerticalAlignment="Center"
+                               Margin="4,0,0,0" />
+
+                    <Button x:Name="ApplyCropButton"
+                            Grid.Column="6"
+                            Content="写入仓库"
+                            Style="{StaticResource PrimaryAccentButton}"
+                            Height="26"
+                            Padding="12,0"
+                            Click="ApplyCropButton_Click" />
+                </Grid>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,45 @@
+<Window x:Class="BAASCapture.Views.VerifyWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="校验结果"
+        Width="560"
+        Height="420"
+        WindowStartupLocation="Manual"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="CanResize"
+        Background="Transparent"
+        FontFamily="{StaticResource UiFont}"
+        Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="5"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Grid Background="{DynamicResource ThemeBackdropRootBrush}">
+        <Grid Margin="16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Margin="0,0,0,12">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="StatusIconText" FontSize="15" FontWeight="Bold" Margin="0,0,7,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="HeaderTitleText" Text="校验结果" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="CopyMarkdownButton" Content="复制 Markdown" Style="{StaticResource SecondaryChipButton}" Height="26" Margin="0,0,6,0" Click="CopyMarkdownButton_Click" />
+                    <Button Content="关闭" Style="{StaticResource PrimaryAccentButton}" Height="26" Padding="12,0" Click="CloseButton_Click" />
+                </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="RowsStack" />
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</Window>

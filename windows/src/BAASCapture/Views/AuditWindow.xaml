@@ -1,0 +1,53 @@
+<Window x:Class="BAASCapture.Views.AuditWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="模板审计"
+        Width="570"
+        Height="420"
+        WindowStartupLocation="Manual"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="CanResize"
+        Background="Transparent"
+        FontFamily="{StaticResource UiFont}"
+        Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="5"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Grid Background="{DynamicResource ThemeBackdropRootBrush}">
+        <Grid Margin="16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Margin="0,0,0,12">
+                <TextBlock Text="模板审计" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="重扫" Style="{StaticResource SecondaryChipButton}" Height="26" Margin="0,0,6,0" Click="RescanButton_Click" />
+                    <Button Content="完成" Style="{StaticResource PrimaryAccentButton}" Height="26" Padding="12,0" Click="CloseButton_Click" />
+                </StackPanel>
+            </Grid>
+
+            <UniformGrid x:Name="LocaleSummaryGrid" Grid.Row="1" Rows="1" Margin="0,0,0,10" />
+
+            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="HotspotsStack" />
+            </ScrollViewer>
+
+            <TextBlock x:Name="EmptyAuditText"
+                       Grid.Row="2"
+                       Text="未识别到有效的 BAAS 仓库目录"
+                       Foreground="{DynamicResource ThemeTextMutedBrush}"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       Visibility="Collapsed" />
+        </Grid>
+    </Grid>
+</Window>

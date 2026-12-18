@@ -267,10 +267,12 @@ class BackendTests(unittest.TestCase):
 
     def test_find_adb_binary_prefers_custom_and_env_override(self):
         with tempfile.TemporaryDirectory() as tmp:
-            fake_adb = os.path.join(tmp, "adb")
+            exe_name = "adb.bat" if sys.platform == "win32" else "adb"
+            fake_adb = os.path.join(tmp, exe_name)
             with open(fake_adb, "w", encoding="utf-8") as f:
-                f.write("#!/bin/sh\necho ok\n")
-            os.chmod(fake_adb, 0o755)
+                f.write("@echo off\necho ok\n" if sys.platform == "win32" else "#!/bin/sh\necho ok\n")
+            if sys.platform != "win32":
+                os.chmod(fake_adb, 0o755)
 
             self.assertEqual(adb_manager.find_adb_binary(custom_adb=fake_adb), os.path.abspath(fake_adb))
 
@@ -349,6 +351,19 @@ class BackendTests(unittest.TestCase):
             cv2.imwrite(bgra_path, np.zeros((24, 80, 4), dtype=np.uint8))
             self.assertEqual(baas_scanner._inspect_png_header(bgr_path), (120, 36, 3))
             self.assertEqual(baas_scanner._inspect_png_header(bgra_path), (80, 24, 4))
+
+    def test_unicode_path_image_io_and_allowlist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            uni_dir = os.path.join(tmp, "中文路径_测试")
+            os.makedirs(uni_dir)
+            img_path = os.path.join(uni_dir, "样本.png")
+            sample = np.full((24, 48, 3), 123, dtype=np.uint8)
+            self.assertTrue(image_ops.imwrite_unicode(img_path, sample))
+            loaded = image_ops.imread_unicode(img_path, cv2.IMREAD_COLOR)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded.shape, (24, 48, 3))
+            ctx = server.AppContext(default_repo="", sessions_root=tmp)
+            self.assertTrue(ctx.is_allowed_image_path(img_path))
 
     def test_verify_module_with_baas_real_repo_no_logger_crash(self):
         repo = os.environ.get("BAAS_TEST_REPO", "").strip()

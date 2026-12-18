@@ -417,6 +417,13 @@ class MCPDispatcher:
 
 
 def main():
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     parser = argparse.ArgumentParser(description="BAAS Capture stdio MCP server")
     parser.add_argument("--repo", default="")
     parser.add_argument("--sessions-dir", default=capture_server.default_sessions_root())

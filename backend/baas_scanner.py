@@ -198,7 +198,9 @@ def _inspect_png_header(path: str) -> Optional[Tuple[int, int, int]]:
     # Fallback to OpenCV decode for non-standard/corrupt images
     try:
         import cv2
-        im = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        import numpy as np
+        buf = np.fromfile(path, dtype=np.uint8)
+        im = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED) if buf.size > 0 else None
         if im is None:
             return None
         if im.ndim == 3:

@@ -1,6 +1,6 @@
 # BAAS Capture
 
-面向 `blue_archive_auto_script`（BAAS）贡献者的本地无损模板采集与审计工具：**共享跨平台 Python 引擎 + 12 工具 stdio MCP Server + 内置便携 Agent Skill + macOS 原生 SwiftUI 悬浮面板**。
+面向 `blue_archive_auto_script`（BAAS）贡献者的本地无损模板采集与审计工具：**共享跨平台 Python 引擎 + 12 工具 stdio MCP Server + 内置便携 Agent Skill + macOS 原生 SwiftUI / Windows 11 原生云母（Mica/Acrylic）悬浮面板**。
 
 ## 核心能力（v0.6）
 
@@ -30,18 +30,19 @@
 
 ## 全局快捷键
 
-- `⌥⇧S`：拍摄当前项并自动推进下一步
-- `⌥⇧R`：撤回并重拍上一张
-- `⌥⇧N` / `⌥⇧P`：跳过 / 上一项
-- `⌥⇧V`：展开 / 收起 `640×360` 大图检视
-- `⌥⇧H`：显隐悬浮窗
+- `⌥⇧S` / `Alt+Shift+S`：拍摄当前项并自动推进下一步
+- `⌥⇧R` / `Alt+Shift+R`：撤回并重拍上一张
+- `⌥⇧N` / `⌥⇧P`（Windows：`Alt+Shift+N` / `Alt+Shift+P`）：跳过 / 上一项
+- `⌥⇧V` / `Alt+Shift+V`：展开 / 收起 `640×360` 大图检视
+- `⌥⇧H` / `Alt+Shift+H`：显隐悬浮窗
 
 ## 目录结构
 
 - `backend/` — 跨平台共享 Python 本地引擎与 stdio MCP Server（macOS / Windows / Linux 通用）
 - `macos/` — macOS 原生 SwiftPM 工程（`BAASCaptureCore` + `BAASCapture` + `BAASCaptureCoreTests`）
+- `windows/` — Windows 11 原生 .NET 8 WPF + DWM Mica/Acrylic 工程（`BAASCapture.Core` + `BAASCapture` + `BAASCapture.Core.Tests`）
 - `skills/baas-capture/` — 便携式 Agent Skill 规范文档
-- `docs/windows-native-shell.md` — Windows 11 原生云母（Mica）薄壳架构规划
+- `docs/windows-native-shell.md` — Windows 11 原生云母（Mica/Acrylic）薄壳架构文档
 
 ## 本地构建与测试
 
@@ -49,8 +50,11 @@
 # 运行共享后端与 MCP 单测（可选设置 BAAS_TEST_REPO=/path/to/blue_archive_auto_script 跑实仓验证）
 python3 -m unittest discover -s backend/tests -v
 
-# 构建并签名 macOS App Bundle
+# macOS：构建并签名 App Bundle（产物位于 dist/BAAS Capture.app）
 ./macos/scripts/build-app.sh
 ```
 
-构建产物位于 `dist/BAAS Capture.app`。
+```powershell
+# Windows 11：运行后端与 .NET 单测并打包便携版（产物位于 dist\BAAS Capture\BAASCapture.exe）
+.\windows\scripts\build-app.ps1
+```

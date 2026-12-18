@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>BAASCapture</RootNamespace>
+    <AssemblyName>BAASCapture</AssemblyName>
+    <ApplicationIcon>Resources\AppIcon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>0.6.0</Version>
+    <FileVersion>0.6.0.6</FileVersion>
+    <AssemblyVersion>0.6.0.6</AssemblyVersion>
+    <Product>BAAS Capture</Product>
+    <Authors>MiohalationM</Authors>
+    <Copyright>Copyright © 2026 MiohalationM</Copyright>
+    <Description>Lossless template capture, 5-server audit, MCP server &amp; floating HUD for blue_archive_auto_script (BAAS)</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BAASCapture.Core\BAASCapture.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Resources\AppIcon.ico" />
+  </ItemGroup>
+</Project>

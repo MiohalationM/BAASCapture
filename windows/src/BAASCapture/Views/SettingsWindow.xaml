@@ -1,0 +1,178 @@
+<Window x:Class="BAASCapture.Views.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="设置"
+        Width="520"
+        Height="724"
+        WindowStartupLocation="Manual"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="CanResize"
+        Background="Transparent"
+        FontFamily="{StaticResource UiFont}"
+        Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="5"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Grid Background="{DynamicResource ThemeBackdropRootBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Margin="16,14,16,8">
+            <TextBlock Text="设置" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <Button Content="完成"
+                    Style="{StaticResource PrimaryAccentButton}"
+                    HorizontalAlignment="Right"
+                    Height="26"
+                    Padding="12,0"
+                    Click="CloseButton_Click" />
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="16,4,16,16">
+            <StackPanel>
+                <!-- Appearance -->
+                <TextBlock Text="外观" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextMutedBrush}" Margin="0,0,0,8" />
+
+                <Grid Margin="0,0,0,8">
+                    <TextBlock Text="色彩" FontSize="12" VerticalAlignment="Center" />
+                    <Border HorizontalAlignment="Right" Background="{DynamicResource ThemeSurfaceBrush}" BorderBrush="{DynamicResource ThemeHairlineBrush}" BorderThickness="1" CornerRadius="7" Padding="2">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="ThemeSystemRadio" Content="跟随系统" GroupName="AppearanceGroup" Style="{StaticResource SegmentedOption}" Checked="AppearanceRadio_Checked" />
+                            <RadioButton x:Name="ThemeLightRadio" Content="浅色" GroupName="AppearanceGroup" Style="{StaticResource SegmentedOption}" Checked="AppearanceRadio_Checked" />
+                            <RadioButton x:Name="ThemeDarkRadio" Content="深色" GroupName="AppearanceGroup" Style="{StaticResource SegmentedOption}" Checked="AppearanceRadio_Checked" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <Grid Margin="0,0,0,10">
+                    <TextBlock Text="材质" FontSize="12" VerticalAlignment="Center" />
+                    <Border HorizontalAlignment="Right" Background="{DynamicResource ThemeSurfaceBrush}" BorderBrush="{DynamicResource ThemeHairlineBrush}" BorderThickness="1" CornerRadius="7" Padding="2">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="MatSolidRadio" Content="实色" GroupName="MaterialGroup" Style="{StaticResource SegmentedOption}" Checked="MaterialRadio_Checked" />
+                            <RadioButton x:Name="MatMicaRadio" Content="云母" GroupName="MaterialGroup" Style="{StaticResource SegmentedOption}" Checked="MaterialRadio_Checked" />
+                            <RadioButton x:Name="MatAcrylicRadio" Content="亚克力" GroupName="MaterialGroup" Style="{StaticResource SegmentedOption}" Checked="MaterialRadio_Checked" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                    <CheckBox x:Name="AutoDimCheckBox" Content="失焦自动淡化" Style="{StaticResource ModernCheckBox}" Margin="0,0,20,0" Checked="AutoDimCheckBox_Changed" Unchecked="AutoDimCheckBox_Changed" />
+                    <CheckBox x:Name="SoundEnabledCheckBox" Content="快门音效" Style="{StaticResource ModernCheckBox}" Checked="SoundCheckBox_Changed" Unchecked="SoundCheckBox_Changed" />
+                </StackPanel>
+
+                <Border Height="1" Background="{DynamicResource ThemeHairlineBrush}" Margin="0,0,0,10" />
+
+                <!-- Global Hotkeys -->
+                <Grid Margin="0,0,0,5">
+                    <TextBlock Text="全局快捷键" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextMutedBrush}" VerticalAlignment="Center" />
+                    <Button Content="重置" Style="{StaticResource SecondaryChipButton}" HorizontalAlignment="Right" Padding="8,2" FontSize="11" Click="ResetShortcutsButton_Click" />
+                </Grid>
+
+                <StackPanel x:Name="HotkeysStack" Margin="0,0,0,2" />
+
+                <TextBlock x:Name="HotkeyConflictText"
+                           Visibility="Collapsed"
+                           FontSize="11"
+                           Foreground="{DynamicResource ThemeAmberBrush}"
+                           Margin="0,2,0,4" />
+
+                <Border Height="1" Background="{DynamicResource ThemeHairlineBrush}" Margin="0,8,0,10" />
+
+                <!-- Workspace, Skill & MCP -->
+                <TextBlock Text="工作区、MCP 与 Agent Skill" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ThemeTextMutedBrush}" Margin="0,0,0,7" />
+
+                <WrapPanel Margin="0,0,0,6">
+                    <Button Content="复制 MCP JSON" Style="{StaticResource SecondaryChipButton}" Height="26" Margin="0,0,6,4" Click="CopyMcpJsonButton_Click" />
+                    <Button Content="Claude CLI" Style="{StaticResource SecondaryChipButton}" Height="26" Margin="0,0,6,4" Click="CopyClaudeCliButton_Click" />
+                    <Button Content="复制 Skill" Style="{StaticResource SecondaryChipButton}" Height="26" Margin="0,0,6,4" Click="CopySkillButton_Click" />
+                    <Button Content="Skill 目录" Style="{StaticResource SecondaryChipButton}" Height="26" Margin="0,0,0,4" Click="RevealSkillButton_Click" />
+                </WrapPanel>
+
+                <TextBlock Text="MCP 配置不绑定仓库路径，自动跟随当前工作区或 HUD 仓库。"
+                           FontSize="10.5"
+                           Foreground="{DynamicResource ThemeTextMutedBrush}"
+                           Margin="0,0,0,10" />
+
+                <!-- BAAS Repo -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="BAAS 仓库" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondaryBrush}" VerticalAlignment="Center" />
+                    <TextBox x:Name="RepoPathBox" Grid.Column="1" Style="{StaticResource ModernTextBox}" Height="27" KeyDown="RepoPathBox_KeyDown" />
+                    <Button x:Name="RecentReposButton" Grid.Column="2" Content="最近" Style="{StaticResource SecondaryChipButton}" Height="27" Margin="5,0,0,0" Visibility="Collapsed" Click="RecentReposButton_Click" />
+                    <Button Grid.Column="3" Content="选择" Style="{StaticResource SecondaryChipButton}" Height="27" Margin="5,0,0,0" Click="ChooseRepoButton_Click" />
+                </Grid>
+
+                <!-- Python -->
+                <Grid Margin="0,0,0,3">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Python" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondaryBrush}" VerticalAlignment="Center" />
+                    <TextBox x:Name="PythonPathBox" Grid.Column="1" Style="{StaticResource ModernTextBox}" Height="27" ToolTip="留空则自动检测" />
+                    <Button Grid.Column="2" Content="选择" Style="{StaticResource SecondaryChipButton}" Height="27" Margin="5,0,0,0" Click="ChoosePythonButton_Click" />
+                    <Button Grid.Column="3" Content="重启" Style="{StaticResource SecondaryChipButton}" Height="27" Margin="5,0,0,0" Click="RestartBackendButton_Click" />
+                </Grid>
+                <TextBlock x:Name="ResolvedPythonHintText"
+                           Visibility="Collapsed"
+                           FontFamily="{StaticResource MonoFont}"
+                           FontSize="10"
+                           Foreground="{DynamicResource ThemeTextMutedBrush}"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="66,0,0,8" />
+
+                <!-- ADB -->
+                <Grid Margin="0,4,0,3">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="ADB" FontSize="11.5" Foreground="{DynamicResource ThemeTextSecondaryBrush}" VerticalAlignment="Center" />
+                    <TextBox x:Name="AdbPathBox" Grid.Column="1" Style="{StaticResource ModernTextBox}" Height="27" ToolTip="留空则自动检测" KeyDown="AdbPathBox_KeyDown" />
+                    <Button Grid.Column="2" Content="选择" Style="{StaticResource SecondaryChipButton}" Height="27" Margin="5,0,0,0" Click="ChooseAdbButton_Click" />
+                    <Button Grid.Column="3" Content="应用" Style="{StaticResource SecondaryChipButton}" Height="27" Margin="5,0,0,0" Click="ApplyAdbButton_Click" />
+                </Grid>
+                <TextBlock x:Name="ResolvedAdbHintText"
+                           Visibility="Collapsed"
+                           FontFamily="{StaticResource MonoFont}"
+                           FontSize="10"
+                           Foreground="{DynamicResource ThemeTextMutedBrush}"
+                           TextTrimming="CharacterEllipsis"
+                           Margin="66,0,0,8" />
+
+                <Border Height="1" Background="{DynamicResource ThemeHairlineBrush}" Margin="0,10,0,12" />
+
+                <!-- Version & Diagnostics -->
+                <Grid>
+                    <TextBlock x:Name="VersionFooterText"
+                               FontFamily="{StaticResource MonoFont}"
+                               FontSize="10.5"
+                               Foreground="{DynamicResource ThemeTextMutedBrush}"
+                               VerticalAlignment="Center" />
+                    <Button Content="复制诊断"
+                            Style="{StaticResource SecondaryChipButton}"
+                            HorizontalAlignment="Right"
+                            Height="26"
+                            Click="CopyDiagnosticButton_Click" />
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>
