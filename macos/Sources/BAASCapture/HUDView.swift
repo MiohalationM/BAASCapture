@@ -111,6 +111,15 @@ struct HUDRootView: View {
                         onChoosePython: { vm.choosePythonWithOpenPanel() },
                         retry: { Task { await vm.start() } }
                     )
+                } else if !vm.backendReady {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("启动本地引擎…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !vm.hasValidRepo {
                     RepoOnboardingSection(vm: vm, theme: theme)
                     Divider().overlay(theme.hairline)
@@ -641,12 +650,14 @@ private struct CostTag: View {
     }
 
     var body: some View {
-        Text(cost.badgeTitle)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        if let title = cost.badgeTitle {
+            Text(title)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        }
     }
 }
 

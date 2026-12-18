@@ -452,43 +452,50 @@ final class CaptureViewModel {
         backendError = nil
         backendErrorIsMissingPython = false
         backendStatusText = "正在启动共享引擎..."
+        let cachedPython = UserDefaults.standard.string(forKey: AppBrand.defaultsKey("cachedPythonPath"))
         do {
             let started = try await processManager.start(
                 repoRoot: repoRoot,
-                preferredPython: pythonPath.isEmpty ? nil : pythonPath
+                preferredPython: pythonPath.isEmpty ? nil : pythonPath,
+                cachedPython: cachedPython
             )
             let newClient = BackendClient(baseURL: started.url)
             self.client = newClient
             self.resolvedPythonPath = started.pythonPath
+            UserDefaults.standard.set(started.pythonPath, forKey: AppBrand.defaultsKey("cachedPythonPath"))
             self.backendReady = true
             self.backendStatusText = "就绪"
 
-            // Sync shared config (custom ADB + active repo) so MCP & ADB discovery stay aligned
-            if let cfg = try? await newClient.updateConfig(
-                lastRepo: hasValidRepo ? repoRoot : nil,
-                adbPath: adbPath
-            ) {
-                self.resolvedAdbPath = cfg.resolvedAdbPath
-                // If no local repo was chosen yet, adopt valid lastRepo persisted by another session
-                if !hasValidRepo, !cfg.lastRepo.isEmpty, EnvironmentSupport.isValidBAASRepo(at: cfg.lastRepo) {
-                    self.repoRoot = EnvironmentSupport.normalizePath(cfg.lastRepo)
-                    self.recentRepos = EnvironmentSupport.updateRecentRepos(self.recentRepos, adding: self.repoRoot)
-                    savePreferences()
+            if hasValidRepo {
+                // Critical path first: load current module tasks + module list in parallel (~15ms)
+                // so the checklist paints immediately without waiting on ADB or 5-server full audit.
+                async let tasksLoad: Void = reloadTasks()
+                async let modulesLoad: Void = loadModulesOnly()
+                _ = await (tasksLoad, modulesLoad)
+
+                // Non-blocking background sync: config, ADB discovery, 5-server audit, and Git state
+                Task { await self.syncConfigAndDevices(client: newClient) }
+                Task { await self.refreshAuditOnly(client: newClient) }
+                Task { await self.syncHUDState(applyRemoteControl: false) }
+            } else {
+                // Check shared config for a lastRepo saved by another session before showing onboarding
+                if let cfg = try? await newClient.updateConfig(lastRepo: nil, adbPath: adbPath) {
+                    self.resolvedAdbPath = cfg.resolvedAdbPath
+                    if !cfg.lastRepo.isEmpty, EnvironmentSupport.isValidBAASRepo(at: cfg.lastRepo) {
+                        self.repoRoot = EnvironmentSupport.normalizePath(cfg.lastRepo)
+                        self.recentRepos = EnvironmentSupport.updateRecentRepos(self.recentRepos, adding: self.repoRoot)
+                        savePreferences()
+                        await reloadRepoAndSession()
+                        Task { await self.syncHUDState(applyRemoteControl: false) }
+                    } else {
+                        self.auditSummary = nil
+                        self.modules = []
+                        self.navigator = SessionNavigator()
+                    }
                 }
+                Task { await self.syncDevicesOnLaunch() }
             }
 
-            await refreshDevices(probeLocal: false)
-            if devices.isEmpty {
-                await refreshDevices(probeLocal: true)
-            }
-            if hasValidRepo {
-                await reloadRepoAndSession()
-                await syncHUDState(applyRemoteControl: false)
-            } else {
-                self.auditSummary = nil
-                self.modules = []
-                self.navigator = SessionNavigator()
-            }
             startHealthPolling()
             startHUDSyncPolling()
         } catch {
@@ -497,6 +504,46 @@ final class CaptureViewModel {
             }
             backendError = error.localizedDescription
             backendStatusText = "引擎启动失败"
+        }
+    }
+
+    private func loadModulesOnly() async {
+        guard let client else { return }
+        if let modResp = try? await client.listModules(repoRoot: repoRoot, locale: selectedLocale) {
+            self.modules = modResp.modules
+            if !modResp.modules.isEmpty && !modResp.modules.contains(where: { $0.id == selectedModule }) {
+                selectedModule = modResp.modules[0].id
+                savePreferences()
+                await reloadTasks()
+            }
+        }
+    }
+
+    private func refreshAuditOnly(client: BackendClient) async {
+        if let audit = try? await client.repoAudit(repoRoot: repoRoot) {
+            self.auditSummary = audit
+            if !audit.locales.isEmpty && !audit.locales.contains(selectedLocale) {
+                selectedLocale = audit.locales[0]
+                savePreferences()
+                await reloadModulesAndTasks()
+            }
+        }
+    }
+
+    private func syncConfigAndDevices(client: BackendClient) async {
+        if let cfg = try? await client.updateConfig(
+            lastRepo: hasValidRepo ? repoRoot : nil,
+            adbPath: adbPath
+        ) {
+            self.resolvedAdbPath = cfg.resolvedAdbPath
+        }
+        await syncDevicesOnLaunch()
+    }
+
+    private func syncDevicesOnLaunch() async {
+        await refreshDevices(probeLocal: false)
+        if devices.isEmpty {
+            await refreshDevices(probeLocal: true)
         }
     }
 

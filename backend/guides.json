@@ -5,7 +5,7 @@
     "items": {
       "menu": {
         "order": 1,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "free",
         "title": "总力战大厅",
         "instruction": "进入总力战大厅，左上角标题与 ? 稳定后拍摄",
@@ -13,7 +13,7 @@
       },
       "total-assault-info": {
         "order": 2,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "free",
         "title": "总力战信息弹窗",
         "instruction": "点左侧信息/奖励按钮，标题稳定后拍摄",
@@ -21,7 +21,7 @@
       },
       "room-info": {
         "order": 3,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "free",
         "title": "难度房间信息",
         "instruction": "点任意 Boss 难度打开房间信息弹窗",
@@ -29,7 +29,7 @@
       },
       "edit-force": {
         "order": 4,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "free",
         "title": "编队界面",
         "instruction": "点模拟战进入编队界面",
@@ -37,7 +37,7 @@
       },
       "enter-fight-without-further-editing-notice": {
         "order": 5,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "cancel",
         "title": "空位入场提示",
         "instruction": "编队留空位点入场触发提示框",
@@ -45,7 +45,7 @@
       },
       "battle-win-confirm": {
         "order": 6,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "free",
         "title": "胜利确认按钮",
         "instruction": "模拟战通关 Normal，右下蓝色确认稳定后拍摄",
@@ -53,7 +53,7 @@
       },
       "battle-lost-confirm": {
         "order": 7,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "free",
         "title": "战败界面",
         "instruction": "模拟战或实战战败，底部双按钮完整显示后拍摄",
@@ -61,7 +61,7 @@
       },
       "use-ticket-notice": {
         "order": 8,
-        "group": "零消耗",
+        "group": "菜单与模拟战",
         "cost": "cancel",
         "title": "消耗票券提示",
         "instruction": "有票时点正式入场触发扣票确认弹窗",
@@ -69,7 +69,7 @@
       },
       "win-reward-confirm": {
         "order": 9,
-        "group": "日常出票",
+        "group": "正式战斗",
         "cost": "daily",
         "title": "通关领奖界面",
         "instruction": "正式总力战通关后，底部奖励确认按钮出现时拍摄",
@@ -77,7 +77,7 @@
       },
       "total-assault-result": {
         "order": 10,
-        "group": "日常出票",
+        "group": "正式战斗",
         "cost": "daily",
         "title": "总力战结果横幅",
         "instruction": "正式通关结算页顶部结果横幅出现时拍摄",
@@ -85,7 +85,7 @@
       },
       "give-up-notice": {
         "order": 11,
-        "group": "日常出票",
+        "group": "正式战斗",
         "cost": "cancel",
         "title": "放弃房间弹窗",
         "instruction": "未完成正式房间内点放弃触发确认框",
@@ -93,7 +93,7 @@
       },
       "inadequate-ticket": {
         "order": 12,
-        "group": "日常出票",
+        "group": "正式战斗",
         "cost": "free",
         "title": "票券不足弹窗",
         "instruction": "剩余 0 票时点入场或扫荡触发提示",
@@ -101,7 +101,7 @@
       },
       "reach-season-highest-record": {
         "order": 13,
-        "group": "日常出票",
+        "group": "正式战斗",
         "cost": "daily",
         "title": "赛季最高纪录横幅",
         "instruction": "首通或刷新最高分时结算横幅出现即拍",

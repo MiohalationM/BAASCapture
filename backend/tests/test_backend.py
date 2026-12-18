@@ -341,6 +341,15 @@ class BackendTests(unittest.TestCase):
                 if prev_env is not None:
                     os.environ["BAAS_REPO_ROOT"] = prev_env
 
+    def test_png_ihdr_fast_header_reader_matches_rgb_and_rgba(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bgr_path = os.path.join(tmp, "rgb.png")
+            bgra_path = os.path.join(tmp, "rgba.png")
+            cv2.imwrite(bgr_path, np.zeros((36, 120, 3), dtype=np.uint8))
+            cv2.imwrite(bgra_path, np.zeros((24, 80, 4), dtype=np.uint8))
+            self.assertEqual(baas_scanner._inspect_png_header(bgr_path), (120, 36, 3))
+            self.assertEqual(baas_scanner._inspect_png_header(bgra_path), (80, 24, 4))
+
     def test_verify_module_with_baas_real_repo_no_logger_crash(self):
         repo = os.environ.get("BAAS_TEST_REPO", "").strip()
         if not repo or not os.path.isdir(repo):

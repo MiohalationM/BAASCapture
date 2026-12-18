@@ -111,6 +111,9 @@ final class BAASCaptureCoreTests: XCTestCase {
     func testAppearanceAndSurfaceEnums() {
         XCTAssertEqual(AppearanceMode.allCases.map(\.rawValue), ["system", "light", "dark"])
         XCTAssertEqual(SurfaceMaterial.allCases.map(\.rawValue), ["solid", "vibrancy"])
+        XCTAssertNil(CostTier.free.badgeTitle)
+        XCTAssertEqual(CostTier.cancel.badgeTitle, "拍完点取消")
+        XCTAssertEqual(CostTier.daily.badgeTitle, "需消耗票券")
     }
 
     func testModuleGapSummaryNeverShowsZeroMissing() {

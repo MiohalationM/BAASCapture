@@ -8,10 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
-from typing import Dict, List, Optional, Tuple
-
-import cv2
-import numpy as np
+from typing import Any, Dict, List, Optional, Tuple
 
 # Common local Android emulator ADB TCP ports across macOS / Windows / Linux.
 # Probed on demand (only when the user clicks Discover or no device is attached);
@@ -377,7 +374,7 @@ def disable_pointer_location(serial: str) -> Dict[str, object]:
     return {"ok": rc == 0, "message": err or out or "pointer_location set to 0"}
 
 
-def decode_raw_screencap(raw_bytes: bytes) -> Optional[np.ndarray]:
+def decode_raw_screencap(raw_bytes: bytes) -> Optional[Any]:
     """Decode uncompressed `adb exec-out screencap` RGBA framebuffer (API <26 12B or >=26 16B header)."""
     if len(raw_bytes) < 16:
         return None
@@ -389,11 +386,13 @@ def decode_raw_screencap(raw_bytes: bytes) -> Optional[np.ndarray]:
     header_len = len(raw_bytes) - expected
     if fmt != 1 or header_len not in (12, 16):
         return None
+    import cv2
+    import numpy as np
     rgba = np.frombuffer(raw_bytes, dtype=np.uint8, offset=header_len, count=expected).reshape((h, w, 4))
     return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
 
 
-def capture_lossless_bgr(serial: str) -> np.ndarray:
+def capture_lossless_bgr(serial: str) -> Any:
     """Capture a lossless 3-channel BGR frame (fast raw framebuffer first, PNG fallback)."""
     adb = find_adb_binary()
 
@@ -413,6 +412,8 @@ def capture_lossless_bgr(serial: str) -> np.ndarray:
     if rc != 0 or not png_bytes:
         raise RuntimeError("ADB screencap failed: %s" % (err or "empty output"))
 
+    import cv2
+    import numpy as np
     arr = np.frombuffer(png_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
     if img is None:

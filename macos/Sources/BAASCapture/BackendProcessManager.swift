@@ -114,7 +114,11 @@ final class BackendProcessManager: @unchecked Sendable {
     private static func pythonHasCV2(_ pythonPath: String) -> Bool {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: pythonPath)
-        p.arguments = ["-c", "import cv2, numpy"]
+        // Use find_spec (~20ms) instead of loading full cv2 C++ shared library (~220ms)
+        p.arguments = [
+            "-c",
+            "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('cv2') and importlib.util.find_spec('numpy') else 1)"
+        ]
         p.standardOutput = Pipe()
         p.standardError = Pipe()
         do {
@@ -126,15 +130,47 @@ final class BackendProcessManager: @unchecked Sendable {
         }
     }
 
-    func start(repoRoot: String, preferredPython: String?) async throws -> (url: URL, pythonPath: String) {
+    func start(repoRoot: String, preferredPython: String?, cachedPython: String? = nil) async throws -> (url: URL, pythonPath: String) {
         stop()
 
         guard let scriptURL = Self.resolveBackendScript() else {
             throw BackendLaunchError.backendScriptNotFound
         }
+
+        // Fast warm-start path: launch preferred or last-known-good Python directly without spawning a probe subprocess.
+        // server.py validates cv2/numpy via ~1ms find_spec and exits with code 42 if missing.
+        let fm = FileManager.default
+        let fastCandidate: String? = {
+            if let pref = preferredPython?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty {
+                let norm = URL(fileURLWithPath: (pref as NSString).expandingTildeInPath).standardizedFileURL.path
+                return fm.isExecutableFile(atPath: norm) ? norm : nil
+            }
+            if let cached = cachedPython?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
+                let norm = URL(fileURLWithPath: (cached as NSString).expandingTildeInPath).standardizedFileURL.path
+                return fm.isExecutableFile(atPath: norm) ? norm : nil
+            }
+            return nil
+        }()
+
+        if let fastCandidate {
+            do {
+                let url = try await launchServer(scriptURL: scriptURL, pythonPath: fastCandidate, repoRoot: repoRoot)
+                return (url, fastCandidate)
+            } catch BackendLaunchError.exitedEarly(42, _) {
+                // Cached/preferred interpreter no longer has cv2/numpy — fall back to full discovery.
+            }
+        }
+
         guard let pythonPath = Self.resolvePythonBinary(preferred: preferredPython, repoRoot: repoRoot) else {
             throw BackendLaunchError.pythonNotFound
         }
+
+        let url = try await launchServer(scriptURL: scriptURL, pythonPath: pythonPath, repoRoot: repoRoot)
+        return (url, pythonPath)
+    }
+
+    private func launchServer(scriptURL: URL, pythonPath: String, repoRoot: String) async throws -> URL {
+        stop()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: pythonPath)
@@ -164,7 +200,7 @@ final class BackendProcessManager: @unchecked Sendable {
             self.process = proc
         }
 
-        let url: URL = try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let deadline = Date().addingTimeInterval(10.0)
                 var stdoutBuffer = Data()
@@ -205,7 +241,7 @@ final class BackendProcessManager: @unchecked Sendable {
                             }
                         }
                     }
-                    Thread.sleep(forTimeInterval: 0.04)
+                    Thread.sleep(forTimeInterval: 0.01)
                 }
 
                 if !finished {
@@ -216,7 +252,6 @@ final class BackendProcessManager: @unchecked Sendable {
                 }
             }
         }
-        return (url, pythonPath)
     }
 
     func stop() {

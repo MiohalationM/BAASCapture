@@ -7,6 +7,7 @@ while reusing BAAS's own Python/OpenCV stack with zero drift.
 
 import argparse
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -18,15 +19,32 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 
-import cv2
-
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import adb_manager  # noqa: E402
 import baas_scanner  # noqa: E402
-import image_ops  # noqa: E402
+
+_IMAGE_OPS_MOD = None
+
+
+def _image_ops():
+    global _IMAGE_OPS_MOD
+    if _IMAGE_OPS_MOD is None:
+        import image_ops as mod
+        _IMAGE_OPS_MOD = mod
+    return _IMAGE_OPS_MOD
+
+
+def _prewarm_cv_stack() -> None:
+    """Warm up OpenCV/NumPy in a background daemon thread right after printing READY."""
+    def _load():
+        try:
+            _image_ops()
+        except Exception:
+            pass
+    threading.Thread(target=_load, name="cv-prewarm", daemon=True).start()
 
 
 def default_sessions_root() -> str:
@@ -317,6 +335,7 @@ class AppContext:
         cached = self.ref_luma_cache.get(ref_path)
         if cached is not None:
             return cached
+        import cv2
         im = cv2.imread(ref_path, cv2.IMREAD_COLOR)
         if im is None or im.size == 0:
             return None
@@ -590,6 +609,7 @@ def make_handler(ctx: AppContext):
                     if sess_meta.get("lastCapturedKey") == key:
                         prev_small = None
 
+                    import cv2
                     img = adb_manager.capture_lossless_bgr(serial)
                     raw_path = os.path.join(sess_dir, "raw", safe_segment(key) + ".png")
                     # Lossless PNG level 1 (~28ms vs ~160ms at level 6, bit-for-bit identical pixels)
@@ -598,14 +618,14 @@ def make_handler(ctx: AppContext):
                     box: Tuple[int, int, int, int] = tuple(task["box"])
                     ref_path = task["reference"]["path"] if task.get("reference") else None
                     ref_luma = ctx.get_ref_luma(ref_path)
-                    quality = image_ops.evaluate_capture_quality(
+                    quality = _image_ops().evaluate_capture_quality(
                         img, box, ref_luma=ref_luma, prev_small=prev_small
                     )
                     ctx.last_small_frames[sess_cache_key] = cv2.resize(
                         img, (160, 90), interpolation=cv2.INTER_AREA
                     )
                     # Render focus + thumb synchronously (<6ms); defer 1280x720 loupe to /loupe on demand
-                    previews = image_ops.render_preview_artifacts(
+                    previews = _image_ops().render_preview_artifacts(
                         img, box, os.path.join(sess_dir, "preview"), safe_segment(key), render_loupe=False
                     )
 
@@ -642,7 +662,7 @@ def make_handler(ctx: AppContext):
                     if not cap or not os.path.isfile(cap.get("rawPath", "")):
                         self._send_json(404, {"error": "未找到已拍原图: " + key})
                         return
-                    loupe_path = image_ops.ensure_loupe_artifact(
+                    loupe_path = _image_ops().ensure_loupe_artifact(
                         cap["rawPath"], cap["loupePath"], tuple(task["box"]), key
                     )
                     self._send_json(200, {"ok": True, "loupePath": loupe_path})
@@ -662,7 +682,7 @@ def make_handler(ctx: AppContext):
                     sess_dir = ctx.store.session_dir(locale, module_id)
                     sess_meta = ctx.store.load_meta(locale, module_id)
                     out_path = os.path.join(sess_dir, "preview", "contact_sheet.png")
-                    sheet = image_ops.render_session_contact_sheet(sess_meta.get("captures", {}), out_path)
+                    sheet = _image_ops().render_session_contact_sheet(sess_meta.get("captures", {}), out_path)
                     self._send_json(200, {"ok": True, "sheet": sheet})
                     return
 
@@ -728,7 +748,7 @@ def make_handler(ctx: AppContext):
                     if not cap or not os.path.isfile(cap.get("rawPath", "")):
                         self._send_json(404, {"error": "No captured raw frame for key: " + key})
                         return
-                    suggestion = image_ops.suggest_tight_box(
+                    suggestion = _image_ops().suggest_tight_box(
                         raw_path=cap["rawPath"],
                         seed_box=tuple(task["box"]),
                         margin=margin,
@@ -753,7 +773,7 @@ def make_handler(ctx: AppContext):
                         self._send_json(404, {"error": "No captured raw frame for key: " + key})
                         return
 
-                    res = image_ops.apply_crop_to_repo(
+                    res = _image_ops().apply_crop_to_repo(
                         raw_path=cap["rawPath"],
                         tpl_dir=mod_data["templateDir"],
                         xy_range_file=mod_data["xyRangeFile"],
@@ -769,7 +789,7 @@ def make_handler(ctx: AppContext):
                     module_id = str(body.get("module", "total_assault"))
                     sess_dir = ctx.store.session_dir(locale, module_id)
                     raw_dir = os.path.join(sess_dir, "raw")
-                    report = image_ops.verify_module_with_baas(
+                    report = _image_ops().verify_module_with_baas(
                         repo_root=repo, locale=locale, module_id=module_id, raw_dir=raw_dir
                     )
                     self._send_json(200, report)
@@ -833,11 +853,17 @@ def main():
     parser.add_argument("--parent-pid", type=int, default=0, help="Auto-exit if parent PID terminates")
     args = parser.parse_args()
 
+    # Fast ~1ms module spec check so missing OpenCV/NumPy fails immediately with exit code 42
+    if importlib.util.find_spec("cv2") is None or importlib.util.find_spec("numpy") is None:
+        sys.stderr.write("Missing required packages: cv2, numpy\n")
+        sys.exit(42)
+
     ctx = AppContext(default_repo=args.repo, sessions_root=args.sessions_dir)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(ctx))
     _start_parent_watchdog(args.parent_pid, server)
     actual_port = server.server_address[1]
     print("READY http://%s:%d" % (args.host, actual_port), flush=True)
+    _prewarm_cv_stack()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

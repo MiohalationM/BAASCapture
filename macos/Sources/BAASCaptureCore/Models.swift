@@ -193,11 +193,13 @@ public enum CostTier: String, Codable, Sendable, Equatable {
     case cancel
     case daily
 
-    public var badgeTitle: String {
+    /// Only show a warning pill when capturing carries game-resource risk;
+    /// normal no-cost screens stay clean without a redundant badge.
+    public var badgeTitle: String? {
         switch self {
-        case .free: return "零消耗"
-        case .cancel: return "点取消"
-        case .daily: return "出票"
+        case .free: return nil
+        case .cancel: return "拍完点取消"
+        case .daily: return "需消耗票券"
         }
     }
 }
