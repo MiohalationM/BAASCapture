@@ -101,6 +101,8 @@ public sealed class SessionNavigator
         Tasks[idx].Capture = record;
         SkippedKeys.Remove(record.Key);
         LastCapturedKey = record.Key;
+        // Respect manual navigation while the device was capturing.
+        if (ActiveKey != record.Key) return;
 
         var list = VisibleTasks;
         var curPos = -1;
@@ -174,27 +176,20 @@ public sealed class SessionNavigator
 
     public string? PrepareRetakeLast()
     {
-        if (LastCapturedKey is null) return null;
-        var idx = Tasks.FindIndex(t => t.Key == LastCapturedKey);
-        if (idx < 0) return null;
-
-        var key = LastCapturedKey;
-        Tasks[idx].Capture = null;
-        SkippedKeys.Remove(key);
-        ActiveKey = key;
-        return key;
+        if (LastCapturedTask is not { } task) return null;
+        ClearCapture(task.Key);
+        return task.Key;
     }
 
     public void ClearCapture(string key)
     {
         var idx = Tasks.FindIndex(t => t.Key == key);
-        if (idx >= 0)
-        {
-            Tasks[idx].Capture = null;
-        }
-        if (LastCapturedKey == key)
-        {
-            LastCapturedKey = Tasks.LastOrDefault(t => t.IsCaptured)?.Key;
-        }
+        if (idx < 0) return;
+        Tasks[idx].Capture = null;
+        SkippedKeys.Remove(key);
+        // Never turn a repeated retake hotkey into a delete of another frame.
+        if (LastCapturedKey == key) LastCapturedKey = null;
+        if (!Tasks[idx].Audit.HasGap) GapsOnly = false;
+        ActiveKey = key;
     }
 }

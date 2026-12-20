@@ -82,6 +82,8 @@ public struct SessionNavigator: Sendable, Equatable {
         tasks[idx].capture = record
         skippedKeys.remove(record.key)
         lastCapturedKey = record.key
+        // A selection made while waiting for the device takes precedence over auto-advance.
+        guard activeKey == record.key else { return }
 
         // Advance to the next uncaptured, non-skipped task in visible order
         let list = visibleTasks
@@ -127,22 +129,18 @@ public struct SessionNavigator: Sendable, Equatable {
     /// Clear a captured item (e.g. before retaking) and focus it immediately.
     @discardableResult
     public mutating func prepareRetakeLast() -> String? {
-        guard let key = lastCapturedKey,
-              let idx = tasks.firstIndex(where: { $0.key == key }) else {
-            return nil
-        }
-        tasks[idx].capture = nil
-        skippedKeys.remove(key)
-        activeKey = key
+        guard let key = lastCapturedTask?.key else { return nil }
+        clearCapture(key: key)
         return key
     }
 
     public mutating func clearCapture(key: String) {
-        if let idx = tasks.firstIndex(where: { $0.key == key }) {
-            tasks[idx].capture = nil
-        }
-        if lastCapturedKey == key {
-            lastCapturedKey = tasks.last(where: { $0.isCaptured })?.key
-        }
+        guard let idx = tasks.firstIndex(where: { $0.key == key }) else { return }
+        tasks[idx].capture = nil
+        skippedKeys.remove(key)
+        // Never turn a repeated retake hotkey into a delete of another frame.
+        if lastCapturedKey == key { lastCapturedKey = nil }
+        if !tasks[idx].audit.hasGap { gapsOnly = false }
+        activeKey = key
     }
 }

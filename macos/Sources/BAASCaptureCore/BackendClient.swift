@@ -52,8 +52,10 @@ public actor BackendClient {
         return try await post("config", body: payload)
     }
 
-    public func hudState(repoRoot: String) async throws -> HUDStateResponse {
-        try await get("hud/state", query: ["repo": repoRoot])
+    public func hudState(repoRoot: String, cachedGit: Bool = false) async throws -> HUDStateResponse {
+        var query = ["repo": repoRoot]
+        if cachedGit { query["git"] = "cached" }
+        return try await get("hud/state", query: query)
     }
 
     public func listDevices(probeLocal: Bool = false) async throws -> DeviceListResponse {
@@ -103,15 +105,10 @@ public actor BackendClient {
         )
     }
 
-    public func clearCapture(locale: String, module: String, key: String) async throws -> SimpleActionResponse {
-        try await post(
-            "capture/clear",
-            body: [
-                "locale": locale,
-                "module": module,
-                "key": key
-            ]
-        )
+    public func clearCapture(locale: String, module: String, key: String, capturedAt: String? = nil) async throws -> SimpleActionResponse {
+        var body = ["locale": locale, "module": module, "key": key]
+        body["capturedAt"] = capturedAt
+        return try await post("capture/clear", body: body)
     }
 
     public func ensureLoupe(repoRoot: String, locale: String, module: String, key: String) async throws -> LoupeActionResponse {
@@ -135,18 +132,12 @@ public actor BackendClient {
         locale: String,
         module: String,
         key: String,
-        box: [Int]
+        box: [Int],
+        capturedAt: String? = nil
     ) async throws -> CropApplyResponse {
-        try await post(
-            "crop/apply",
-            body: [
-                "repo": repoRoot,
-                "locale": locale,
-                "module": module,
-                "key": key,
-                "box": box
-            ]
-        )
+        var body: [String: Any] = ["repo": repoRoot, "locale": locale, "module": module, "key": key, "box": box]
+        if let capturedAt { body["capturedAt"] = capturedAt }
+        return try await post("crop/apply", body: body)
     }
 
     public func gitCheckout(repoRoot: String, branch: String, createFrom: String? = nil) async throws -> GitCheckoutResponse {

@@ -16,6 +16,11 @@ public partial class MainWindow : Window
     private readonly CaptureViewModel _vm;
     private double _savedExpandedHeight = 780;
     private readonly Dictionary<string, FrameworkElement> _rowElements = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (bool Active, string Status)> _rowStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TextBlock> _groupCounters = new(StringComparer.Ordinal);
+    private SessionNavigator? _renderedNavigator;
+    private bool _renderedGapsOnly;
+    private double _progressWidth = -1;
     private AuditWindow? _auditWindow;
     private SettingsWindow? _settingsWindow;
     private VerifyWindow? _verifyWindow;
@@ -68,7 +73,10 @@ public partial class MainWindow : Window
         switch (e.PropertyName)
         {
             case nameof(CaptureViewModel.IsHudHovered):
-            case nameof(CaptureViewModel.CaptureFlashToken):
+            // These three notifications accompany Navigator. Render its changes just once.
+            case nameof(CaptureViewModel.GroupedTasks):
+            case nameof(CaptureViewModel.GapsOnly):
+            case nameof(CaptureViewModel.CompletionProgress):
             case nameof(CaptureViewModel.AutoDimOnUnfocus):
             case nameof(CaptureViewModel.SoundEnabled):
                 return;
@@ -97,6 +105,24 @@ public partial class MainWindow : Window
                 return;
 
             case nameof(CaptureViewModel.IsCapturing):
+                UpdateShutter();
+                if (_vm.IsCapturing)
+                {
+                    CaptureFlashBorder.BeginAnimation(OpacityProperty, null);
+                    CaptureFlashBorder.BorderBrush = ResBrush("ThemeAccentBrush");
+                    CaptureFlashBorder.Opacity = 0.65;
+                }
+                else CaptureFlashBorder.Opacity = 0;
+                return;
+
+            case nameof(CaptureViewModel.Navigator):
+                UpdateChrome();
+                UpdateMissionAndMini();
+                UpdateReviewDock();
+                UpdateFooter();
+                if (!_vm.IsMiniMode) UpdateChecklist();
+                return;
+
             case nameof(CaptureViewModel.Shortcuts):
                 UpdateChrome();
                 UpdateMissionAndMini();
@@ -115,7 +141,8 @@ public partial class MainWindow : Window
         UpdateBodyState();
         UpdateMissionAndMini();
         UpdateReviewDock();
-        UpdateChecklist();
+        _renderedNavigator = null;
+        if (!_vm.IsMiniMode) UpdateChecklist();
         UpdateFooter();
         if (DevicePopup.IsOpen) RefreshDevicePopupContent();
         if (GitPopup.IsOpen) RefreshGitPopupContent();
@@ -167,7 +194,15 @@ public partial class MainWindow : Window
             ? ResBrush("ThemeEmeraldBrush")
             : ResBrush("ThemeAccentBrush");
 
-        var anim = new DoubleAnimation(targetW, TimeSpan.FromMilliseconds(220))
+        if (Math.Abs(_progressWidth - targetW) < 0.01) return;
+        _progressWidth = targetW;
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            ProgressHairlineFill.BeginAnimation(WidthProperty, null);
+            ProgressHairlineFill.Width = targetW;
+            return;
+        }
+        var anim = new DoubleAnimation(targetW, TimeSpan.FromMilliseconds(140))
         {
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
         };
@@ -214,6 +249,7 @@ public partial class MainWindow : Window
     private void UpdateMissionAndMini()
     {
         var task = _vm.Navigator.ActiveTask;
+        UpdateShutter();
         var capShortcut = _vm.Shortcuts.SpecFor(HotKeyAction.Capture).DisplayString;
         CaptureShortcutText.Text = capShortcut;
         MiniCaptureShortcutText.Text = capShortcut;
@@ -239,7 +275,7 @@ public partial class MainWindow : Window
         MissionInstructionText.Text = task.Instruction;
         ApplyCostBadge(MissionCostBadge, MissionCostText, task.Cost);
 
-        if (!string.IsNullOrWhiteSpace(task.Caution))
+        if (!string.IsNullOrWhiteSpace(task.Caution) && task.Caution != task.Cost.BadgeTitle())
         {
             MissionCautionRow.Visibility = Visibility.Visible;
             MissionCautionText.Text = task.Caution;
@@ -249,30 +285,35 @@ public partial class MainWindow : Window
             MissionCautionRow.Visibility = Visibility.Collapsed;
         }
 
-        var refImg = task.Reference is not null ? _vm.LoadLocalImage(task.Reference.Path) : null;
-        if (refImg is not null && task.Reference is not null)
-        {
-            ReferenceWellBorder.Visibility = Visibility.Visible;
-            ReferenceSpecimenImage.Source = refImg;
-            ReferenceLocaleBadgeText.Text = task.Reference.Locale;
-        }
-        else
-        {
-            ReferenceWellBorder.Visibility = Visibility.Collapsed;
-            ReferenceSpecimenImage.Source = null;
-        }
+        var reference = _vm.IsMiniMode ? null : task.Reference;
+        ReferenceWellBorder.Visibility = reference is null ? Visibility.Collapsed : Visibility.Visible;
+        ReferenceLocaleBadgeText.Text = reference?.Locale ?? "";
+        FramePreview.Display(ReferenceSpecimenImage, reference?.Path, _vm.TaskRevision.ToString());
 
         MissionKeyText.Text = task.Key;
+        MissionKeyText.ToolTip = task.Key;
         MissionBoxText.Text = task.BoxLabel;
-        CaptureButtonLabel.Text = _vm.IsCapturing ? "拍摄中…" : (task.IsCaptured ? "重拍" : "拍摄");
-        CaptureButton.IsEnabled = !_vm.IsCapturing;
-        MiniCaptureButton.IsEnabled = !_vm.IsCapturing;
-
         // Mini strip sync
         MiniIndexText.Text = $"#{task.Index}";
         MiniTitleText.Text = task.Title;
-        MiniInstructionText.Text = task.Instruction;
         ApplyCostBadge(MiniCostBadge, MiniCostText, task.Cost);
+    }
+
+    private void UpdateShutter()
+    {
+        var task = _vm.Navigator.ActiveTask;
+        CaptureButtonLabel.Text = MiniCaptureLabel.Text =
+            _vm.IsCapturing ? "拍摄中…" : task?.IsCaptured == true ? "重拍" : "拍摄";
+        CaptureButton.IsEnabled = MiniCaptureButton.IsEnabled = !_vm.IsCapturing && task != null;
+        var last = _vm.Navigator.LastCapturedTask;
+        MiniInstructionText.Text = _vm.StatusBannerIsError ? _vm.StatusBanner : task?.Instruction ?? "";
+        MiniInstructionText.Foreground = ResBrush(_vm.StatusBannerIsError ? "ThemeCrimsonBrush" : "ThemeTextSecondaryBrush");
+        MiniInstructionText.ToolTip = MiniInstructionText.Text;
+        MiniResultText.Text = _vm.IsCapturing || _vm.StatusBannerIsError ? ""
+            : last?.Capture is { } cap && _vm.LastTiming is { } t && t.CapturedAt == cap.CapturedAt
+                ? cap.Quality.IsWarning ? $"#{last.Index} 待检查" : $"✓ #{last.Index} · {t.Milliseconds} ms"
+                : "";
+        MiniResultText.ToolTip = _vm.StatusBanner;
     }
 
     private void ApplyCostBadge(Border badge, TextBlock label, CostTier cost)
@@ -300,8 +341,10 @@ public partial class MainWindow : Window
     private void UpdateReviewDock()
     {
         var lastTask = _vm.Navigator.LastCapturedTask;
-        if (lastTask?.Capture is not { } cap)
+        if (_vm.IsMiniMode || lastTask?.Capture is not { } cap)
         {
+            FramePreview.Display(ReviewFocusImage, null);
+            FramePreview.Display(ReviewThumbImage, null);
             InstantReviewDock.Visibility = Visibility.Collapsed;
             return;
         }
@@ -316,8 +359,10 @@ public partial class MainWindow : Window
         RetakeShortcutText.Text = _vm.Shortcuts.SpecFor(HotKeyAction.RetakeLast).DisplayString;
         FocusPreviewBorder.BorderBrush = statusBrush;
 
-        ReviewFocusImage.Source = _vm.LoadLocalImage(cap.FocusPath);
-        ReviewThumbImage.Source = _vm.LoadLocalImage(cap.ThumbPath);
+        FramePreview.Display(ReviewFocusImage, cap.FocusPath, cap.CapturedAt);
+        FramePreview.Display(ReviewThumbImage, cap.ThumbPath, cap.CapturedAt);
+        ReviewDurationText.Text = _vm.LastTiming is { } t && t.CapturedAt == cap.CapturedAt
+            ? $"{t.Milliseconds} ms" : "";
 
         if (cap.Quality.Warnings.Count > 0)
         {
@@ -340,14 +385,39 @@ public partial class MainWindow : Window
             GapsOnlyCheckBox.IsChecked = _vm.GapsOnly;
         }
 
-        ChecklistContainer.Children.Clear();
-        _rowElements.Clear();
+        var groups = _vm.GroupedTasks;
+        var rebuild = _renderedNavigator != _vm.Navigator || _renderedGapsOnly != _vm.GapsOnly
+            || groups.Sum(g => g.TotalCount) != _rowElements.Count;
+        if (rebuild)
+        {
+            _renderedNavigator = _vm.Navigator;
+            _renderedGapsOnly = _vm.GapsOnly;
+            ChecklistContainer.Children.Clear();
+            _rowElements.Clear();
+            _rowStates.Clear();
+            _groupCounters.Clear();
+        }
 
         var uiFont = (FontFamily)Application.Current.FindResource("UiFont");
         var monoFont = (FontFamily)Application.Current.FindResource("MonoFont");
 
-        foreach (var group in _vm.GroupedTasks)
+        foreach (var group in groups)
         {
+            if (!rebuild)
+            {
+                _groupCounters[group.Name].Text = group.CounterText;
+                foreach (var row in group.Items)
+                {
+                    var state = (row.IsActive, row.StatusKind);
+                    if (_rowStates[row.Key] == state) continue;
+                    var index = ChecklistContainer.Children.IndexOf(_rowElements[row.Key]);
+                    var replacement = BuildTaskRow(row, uiFont, monoFont);
+                    ChecklistContainer.Children[index] = replacement;
+                    _rowElements[row.Key] = replacement;
+                    _rowStates[row.Key] = state;
+                }
+                continue;
+            }
             var headerGrid = new Grid { Margin = new Thickness(12, 8, 12, 3) };
             headerGrid.Children.Add(new TextBlock
             {
@@ -357,20 +427,23 @@ public partial class MainWindow : Window
                 FontWeight = FontWeights.SemiBold,
                 Foreground = ResBrush("ThemeTextMutedBrush")
             });
-            headerGrid.Children.Add(new TextBlock
+            var counter = new TextBlock
             {
                 Text = group.CounterText,
                 FontFamily = monoFont,
                 FontSize = 10.5,
                 Foreground = ResBrush("ThemeTextMutedBrush"),
                 HorizontalAlignment = HorizontalAlignment.Right
-            });
+            };
+            _groupCounters[group.Name] = counter;
+            headerGrid.Children.Add(counter);
             ChecklistContainer.Children.Add(headerGrid);
 
             foreach (var row in group.Items)
             {
                 var rowBorder = BuildTaskRow(row, uiFont, monoFont);
                 _rowElements[row.Key] = rowBorder;
+                _rowStates[row.Key] = (row.IsActive, row.StatusKind);
                 ChecklistContainer.Children.Add(rowBorder);
             }
         }
@@ -625,7 +698,9 @@ public partial class MainWindow : Window
 
     private void UpdateFooter()
     {
-        if (!string.IsNullOrEmpty(_vm.StatusBanner))
+        if (_vm.IsMiniMode) UpdateShutter();
+        if (!string.IsNullOrEmpty(_vm.StatusBanner) &&
+            _vm.StatusBanner != _vm.Navigator.LastCapturedTask?.Capture?.Quality.Warnings.FirstOrDefault()?.Message)
         {
             var dotBrush = _vm.StatusBannerIsError ? ResBrush("ThemeCrimsonBrush") : ResBrush("ThemeAccentTextBrush");
             var txtBrush = _vm.StatusBannerIsError ? ResBrush("ThemeCrimsonBrush") : ResBrush("ThemeTextSecondaryBrush");
@@ -689,11 +764,18 @@ public partial class MainWindow : Window
         RefreshAll();
     }
 
-    private void TriggerCaptureFlash()
+    private void TriggerCaptureFlash(CaptureViewModel.CaptureResult result)
     {
         CaptureFlashBorder.BeginAnimation(OpacityProperty, null);
-        CaptureFlashBorder.Opacity = 0.85;
-        var anim = new DoubleAnimation(0.85, 0.0, TimeSpan.FromMilliseconds(280))
+        CaptureFlashBorder.Opacity = 0;
+        if (!SystemParameters.ClientAreaAnimation) return;
+        CaptureFlashBorder.BorderBrush = ResBrush(result switch
+        {
+            CaptureViewModel.CaptureResult.Warning => "ThemeAmberBrush",
+            CaptureViewModel.CaptureResult.Failed => "ThemeCrimsonBrush",
+            _ => "ThemeEmeraldBrush"
+        });
+        var anim = new DoubleAnimation(0.85, 0.0, TimeSpan.FromMilliseconds(150))
         {
             EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
         };
@@ -1069,6 +1151,7 @@ public partial class MainWindow : Window
         GitErrorText.Visibility = Visibility.Collapsed;
         RefreshGitPopupContent();
         GitPopup.IsOpen = !GitPopup.IsOpen;
+        if (GitPopup.IsOpen) _ = _vm.SyncHudStateAsync(applyRemoteControl: false);
     }
 
     private void CopyPromptButton_Click(object sender, RoutedEventArgs e) => _vm.CopyAgentWorkflowPrompt();

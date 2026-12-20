@@ -6,13 +6,16 @@ while reusing BAAS's own Python/OpenCV stack with zero drift.
 """
 
 import argparse
+from contextlib import contextmanager
 import datetime
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -61,6 +64,36 @@ def safe_segment(value: str) -> str:
     if not cleaned or cleaned in (".", ".."):
         raise ValueError("Invalid identifier segment: %r" % value)
     return cleaned
+
+
+class StaleCaptureError(Exception):
+    pass
+
+
+@contextmanager
+def _preserve_files(directory: str, paths):
+    """Keep the previous versions until all PNG replacements and session.json succeed."""
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        backups = {}
+        for index, path in enumerate(paths):
+            if os.path.isfile(path):
+                backup = os.path.join(staging, str(index))
+                try:
+                    os.link(path, backup)
+                except OSError:
+                    shutil.copyfile(path, backup)
+                backups[path] = backup
+            else:
+                backups[path] = None
+        try:
+            yield
+        except BaseException:
+            for path, backup in backups.items():
+                if backup:
+                    os.replace(backup, path)
+                elif os.path.isfile(path):
+                    os.remove(path)
+            raise
 
 
 class SessionStore:
@@ -129,21 +162,41 @@ class SessionStore:
             pass
         return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
 
-    def clear_capture(self, locale: str, module_id: str, key: str) -> bool:
-        sess_meta = self.load_meta(locale, module_id)
-        cap = sess_meta.get("captures", {}).pop(key, None)
-        if cap:
-            for path_key in ("rawPath", "focusPath", "thumbPath", "loupePath"):
-                p = cap.get(path_key)
-                if p and os.path.isfile(p):
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
-        if sess_meta.get("lastCapturedKey") == key:
-            sess_meta["lastCapturedKey"] = None
-        self.save_meta(locale, module_id, sess_meta)
-        return cap is not None
+    @contextmanager
+    def edit_session(self, locale: str, module_id: str):
+        """Serialize short session edits across the HTTP server and independent MCP processes."""
+        directory = self.session_dir(locale, module_id)
+        with open(os.path.join(directory, ".capture.lock"), "a+b") as lock:
+            if sys.platform == "win32":
+                import msvcrt
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            # Closing the descriptor releases the lock, also on exceptions.
+            yield self.load_meta(locale, module_id)
+
+    @staticmethod
+    def check_version(cap: Optional[dict], captured_at: Optional[str]) -> None:
+        if captured_at is not None and (not cap or cap.get("capturedAt") != captured_at):
+            raise StaleCaptureError("截图已变化，请刷新清单后重试")
+
+    def clear_capture(self, locale: str, module_id: str, key: str, captured_at: Optional[str] = None) -> bool:
+        with self.edit_session(locale, module_id) as meta:
+            cap = meta["captures"].pop(key, None)
+            self.check_version(cap, captured_at)
+            if not cap:
+                return False
+            paths = [cap.get(k) for k in ("rawPath", "focusPath", "thumbPath", "loupePath")]
+            existing = [p for p in paths if p and os.path.isfile(p)]
+            with _preserve_files(self.session_dir(locale, module_id), existing):
+                for path in existing:
+                    os.remove(path)
+                if meta.get("lastCapturedKey") == key:
+                    meta["lastCapturedKey"] = None
+                self.save_meta(locale, module_id, meta)
+            return True
 
     def push_hud_control(
         self,
@@ -335,8 +388,9 @@ class AppContext:
         self.default_repo = os.path.abspath(default_repo) if default_repo else ""
         self.store = SessionStore(sessions_root)
         self.allowed_image_roots = [os.path.abspath(sessions_root)]
-        self.last_small_frames: Dict[str, Any] = {}
-        self.ref_luma_cache: Dict[str, float] = {}
+        self.last_frame = None
+        self._git_lock = threading.Lock()
+        self._hud_git: Optional[Tuple[str, float, Dict[str, Any]]] = None
         cfg = self.store.load_config()
         if cfg.get("adbPath"):
             adb_manager.set_custom_adb_path(cfg["adbPath"])
@@ -345,19 +399,59 @@ class AppContext:
         if self.default_repo:
             self.register_repo(self.default_repo)
 
-    def get_ref_luma(self, ref_path: Optional[str]) -> Optional[float]:
-        if not ref_path or not os.path.isfile(ref_path):
-            return None
-        cached = self.ref_luma_cache.get(ref_path)
-        if cached is not None:
-            return cached
+    def hud_git_status(self, repo: str, allow_cached: bool) -> Dict[str, Any]:
+        """Only periodic HUD polls may reuse a snapshot. Checkout always checks live status."""
+        with self._git_lock:
+            cached = self._hud_git
+            if allow_cached and cached and cached[0] == repo and time.monotonic() < cached[1]:
+                return cached[2]
+            status = get_git_status(repo)
+            self._hud_git = (repo, time.monotonic() + 15, status)
+            return status
+
+    def save_frame(self, repo: str, locale: str, module_id: str, module: dict, key: str, serial: str, img: Any) -> dict:
+        """Publish a lossless frame and its previews, then update the duplicate detector."""
+        box = module["x_y_range"][key]
         import cv2
-        im = _image_ops().imread_unicode(ref_path, cv2.IMREAD_COLOR)
-        if im is None or im.size == 0:
-            return None
-        luma = float(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).mean())
-        self.ref_luma_cache[ref_path] = luma
-        return luma
+        ops = _image_ops()
+        ref = baas_scanner.find_reference_template(repo, locale, module_id, key, {locale: module})
+        small = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
+        scope = (repo, locale, module_id, serial)
+        directory = self.store.session_dir(locale, module_id)
+        name = safe_segment(key)
+        raw = os.path.join(directory, "raw", name + ".png")
+        preview = os.path.join(directory, "preview")
+        paths = ops.preview_paths(preview, name)
+
+        with self.store.edit_session(locale, module_id) as meta:
+            previous = None
+            last = self.last_frame
+            last_key = meta.get("lastCapturedKey")
+            if last and last[0] == scope and last_key and last_key != key:
+                if meta["captures"].get(last_key, {}).get("capturedAt") == last[1]:
+                    previous = last[2]
+            quality = ops.evaluate_capture_quality(
+                img, box, ref_path=ref["path"] if ref else None, prev_small=previous, small_cur=small
+            )
+            record = {
+                "key": key,
+                "capturedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "rawPath": raw,
+                **paths,
+                "width": int(img.shape[1]),
+                "height": int(img.shape[0]),
+                "channels": int(img.shape[2]) if img.ndim == 3 else 1,
+                "quality": quality,
+            }
+            with _preserve_files(directory, [raw, paths["thumbPath"], paths["focusPath"]]):
+                # OpenCV's fast PNG defaults are lossless. Publish metadata only after all PNGs.
+                ops.imwrite_unicode(raw, img)
+                ops.render_preview_artifacts(img, box, preview, name)
+                meta["captures"][key] = record
+                meta["lastCapturedKey"] = key
+                self.store.save_meta(locale, module_id, meta)
+            self.last_frame = (scope, record["capturedAt"], small)
+            return record
 
     def register_repo(self, repo_root: str, persist: bool = False) -> str:
         cleaned = (repo_root or "").strip()
@@ -540,7 +634,7 @@ def make_handler(ctx: AppContext):
                             "note": ctrl.get("note"),
                             "updatedAt": ctrl.get("updatedAt"),
                             "plansMtime": ctx.store.latest_plans_mtime(),
-                            "git": get_git_status(repo),
+                            "git": ctx.hud_git_status(repo, allow_cached=q.get("git") == "cached"),
                         },
                     )
                     return
@@ -613,56 +707,14 @@ def make_handler(ctx: AppContext):
                         self._send_json(400, {"error": "缺少模板 key"})
                         return
 
-                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
-                    task = next((t for t in mod_data["tasks"] if t["key"] == key), None)
-                    if task is None:
+                    module = baas_scanner.load_module(repo, locale, module_id)
+                    if key not in module["x_y_range"]:
                         self._send_json(404, {"error": "未找到模板 key: " + key})
                         return
 
-                    sess_dir = ctx.store.session_dir(locale, module_id)
-                    sess_meta = ctx.store.load_meta(locale, module_id)
-                    sess_cache_key = "%s::%s" % (locale, module_id)
-
-                    prev_small = ctx.last_small_frames.get(sess_cache_key)
-                    if sess_meta.get("lastCapturedKey") == key:
-                        prev_small = None
-
-                    import cv2
+                    # Take the frame immediately after validating the key, before any session or reference I/O.
                     img = adb_manager.capture_lossless_bgr(serial)
-                    raw_path = os.path.join(sess_dir, "raw", safe_segment(key) + ".png")
-                    # Lossless PNG level 1 (~28ms vs ~160ms at level 6, bit-for-bit identical pixels)
-                    _image_ops().imwrite_unicode(raw_path, img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-
-                    box: Tuple[int, int, int, int] = tuple(task["box"])
-                    ref_path = task["reference"]["path"] if task.get("reference") else None
-                    ref_luma = ctx.get_ref_luma(ref_path)
-                    quality = _image_ops().evaluate_capture_quality(
-                        img, box, ref_luma=ref_luma, prev_small=prev_small
-                    )
-                    ctx.last_small_frames[sess_cache_key] = cv2.resize(
-                        img, (160, 90), interpolation=cv2.INTER_AREA
-                    )
-                    # Render focus + thumb synchronously (<6ms); defer 1280x720 loupe to /loupe on demand
-                    previews = _image_ops().render_preview_artifacts(
-                        img, box, os.path.join(sess_dir, "preview"), safe_segment(key), render_loupe=False
-                    )
-
-                    capture_record = {
-                        "key": key,
-                        "capturedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        "rawPath": raw_path,
-                        "focusPath": previews["focusPath"],
-                        "thumbPath": previews["thumbPath"],
-                        "loupePath": previews["loupePath"],
-                        "width": int(img.shape[1]),
-                        "height": int(img.shape[0]),
-                        "channels": int(img.shape[2]) if img.ndim == 3 else 1,
-                        "quality": quality,
-                    }
-                    sess_meta["captures"][key] = capture_record
-                    sess_meta["lastCapturedKey"] = key
-                    ctx.store.save_meta(locale, module_id, sess_meta)
-
+                    capture_record = ctx.save_frame(repo, locale, module_id, module, key, serial, img)
                     self._send_json(200, {"ok": True, "capture": capture_record})
                     return
 
@@ -671,9 +723,8 @@ def make_handler(ctx: AppContext):
                     locale = str(body.get("locale", "Global_zh-tw"))
                     module_id = str(body.get("module", "total_assault"))
                     key = str(body.get("key", ""))
-                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
-                    task = next((t for t in mod_data["tasks"] if t["key"] == key), None)
-                    if task is None:
+                    box = baas_scanner.load_module(repo, locale, module_id)["x_y_range"].get(key)
+                    if box is None:
                         self._send_json(404, {"error": "未找到模板 key: " + key})
                         return
                     cap = ctx.store.load_meta(locale, module_id).get("captures", {}).get(key)
@@ -681,7 +732,7 @@ def make_handler(ctx: AppContext):
                         self._send_json(404, {"error": "未找到已拍原图: " + key})
                         return
                     loupe_path = _image_ops().ensure_loupe_artifact(
-                        cap["rawPath"], cap["loupePath"], tuple(task["box"]), key
+                        cap["rawPath"], cap["loupePath"], box, key
                     )
                     self._send_json(200, {"ok": True, "loupePath": loupe_path})
                     return
@@ -690,7 +741,7 @@ def make_handler(ctx: AppContext):
                     locale = str(body.get("locale", "Global_zh-tw"))
                     module_id = str(body.get("module", "total_assault"))
                     key = str(body.get("key", ""))
-                    removed = ctx.store.clear_capture(locale, module_id, key)
+                    removed = ctx.store.clear_capture(locale, module_id, key, body.get("capturedAt"))
                     self._send_json(200, {"ok": True, "removed": removed})
                     return
 
@@ -784,20 +835,23 @@ def make_handler(ctx: AppContext):
                         self._send_json(400, {"error": "box must be [x1, y1, x2, y2]"})
                         return
                     box = (int(box_list[0]), int(box_list[1]), int(box_list[2]), int(box_list[3]))
-                    mod_data = baas_scanner.get_module_tasks(repo, locale, module_id)
-                    sess_meta = ctx.store.load_meta(locale, module_id)
-                    cap = sess_meta.get("captures", {}).get(key)
-                    if not cap or not os.path.isfile(cap.get("rawPath", "")):
-                        self._send_json(404, {"error": "No captured raw frame for key: " + key})
+                    module = baas_scanner.load_module(repo, locale, module_id)
+                    if key not in module["x_y_range"]:
+                        self._send_json(404, {"error": "未找到模板 key: " + key})
                         return
-
-                    res = _image_ops().apply_crop_to_repo(
-                        raw_path=cap["rawPath"],
-                        tpl_dir=mod_data["templateDir"],
-                        xy_range_file=mod_data["xyRangeFile"],
-                        key=key,
-                        box=box,
-                    )
+                    with ctx.store.edit_session(locale, module_id) as meta:
+                        cap = meta["captures"].get(key)
+                        ctx.store.check_version(cap, body.get("capturedAt"))
+                        if not cap or not os.path.isfile(cap.get("rawPath", "")):
+                            self._send_json(404, {"error": "No captured raw frame for key: " + key})
+                            return
+                        res = _image_ops().apply_crop_to_repo(
+                            raw_path=cap["rawPath"],
+                            tpl_dir=os.path.join(repo, "src", "images", locale, module["path"]),
+                            xy_range_file=module["file"],
+                            key=key,
+                            box=box,
+                        )
                     self._send_json(200, {"ok": True, "result": res})
                     return
 
@@ -814,6 +868,8 @@ def make_handler(ctx: AppContext):
                     return
 
                 self._send_json(404, {"error": "Unknown endpoint: " + route})
+            except StaleCaptureError as exc:
+                self._send_json(409, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
 

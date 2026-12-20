@@ -60,7 +60,7 @@ public static class StudioTheme
 
         var textPrimary = isDark ? Rgb(241, 243, 247) : Rgb(25, 28, 35);
         var textSecondary = isDark ? Rgb(168, 178, 194) : Rgb(79, 89, 105);
-        var textMuted = isDark ? Rgb(122, 132, 151) : Rgb(117, 128, 143);
+        var textMuted = isDark ? Rgb(145, 156, 173) : Rgb(92, 102, 117);
 
         var reviewDockBg = material == SurfaceMaterial.Solid
             ? (isDark ? Argb(185, 27, 30, 36) : Argb(185, 251, 252, 253))

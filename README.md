@@ -35,7 +35,7 @@
 | --- | --- |
 | **原生薄壳 · 零抢焦点** | macOS 原生 SwiftUI `NSPanel` + Carbon 全局热键（免辅助功能权限）；Windows 11 原生 .NET 8 WPF + DWM Mica / Acrylic + `WS_EX_NOACTIVATE` + Win32 `RegisterHotKey`。点击与热键不抢模拟器焦点。 |
 | **极速冷启动 · 零残留** | 懒加载 OpenCV + 后台预热 + 26 字节 PNG `IHDR` 快速读头，首屏渲染 `~70ms`；内置 `--parent-pid` 看门狗 / Windows Job Object，壳层退出时后端自动清理。 |
-| **真正无损 `1280×720` BGR** | 优先走未压缩 `adb exec-out screencap` 原始帧缓冲（异常自动回退 `screencap -p`），PNG Level 1 瞬时落盘；自动校验分辨率、`pointer_location=0`、暗幕遮罩与重复帧。 |
+| **真正无损 `1280×720` BGR** | 优先走未压缩 `adb exec-out screencap` 原始帧缓冲（异常自动回退 `screencap -p`），无损 PNG 落盘后显示拍摄耗时；自动校验分辨率、`pointer_location=0`、暗幕遮罩与重复帧。 |
 | **5 服实时 AST 审计** | 直接解析本地 `src/images/*/x_y_range/*.py`（零代码执行），标出 `CN` / `JP` / `Global_en-us` / `Global_zh-tw` / `Global_ko-kr` 缺失、尺寸偏差与下划线命名违规，点击直达拍摄。 |
 | **大图检视 · 吸色与离线裁剪** | 展开 `640×360` 检视窗即支持 `1280×720` 十字准星与原始像素 `RGB` 吸色（单击复制坐标，`⌥/Alt+单击` 复制 RGB），内置拖拽微调裁剪框可直接落盘并原子同步 `x_y_range/*.py`。 |
 | **零硬编码 · 跨环境自动发现** | 拖拽任意 `blue_archive_auto_script` 仓库或 Git worktree 即可切换；自动探测仓库 `.venv` / Conda / pyenv / Homebrew Python 与跨平台 `adb`（PATH / Android SDK / MuMu / 雷电 / 蓝叠 / 夜神）。 |
@@ -86,7 +86,13 @@ flowchart LR
 - 启动模拟器（MuMu / 雷电 / 蓝叠 / 夜神或任意 USB / TCP ADB 设备），点击顶栏设备下拉框即可自动探测或手动输入 `host:port` 连接。
 - 画面请按 `blue_archive_auto_script/AGENTS.md` 保持 `1280×720` 横屏、兼容渲染模式、关闭 `pointer_location`（设备弹窗支持一键关闭）。
 
-### 3. 可选：接入 AI 编程工具（MCP + Agent Skill）
+### 3. 连续拍摄与反馈
+
+快门固定在当前任务标题下方。按下后边框变蓝，收到保存和质检结果后，绿色表示通过，橙色表示需要复查，红色表示失败或质检错误。开启系统“减少动态效果”后，仍可查看按钮文字和质检提示。
+
+回看区的毫秒数从应用开始拍摄计到收到保存结果，包含 ADB 取帧和传输、原图与预览写入、质检及本地请求往返。预览随后在后台解码。迷你模式只保留任务、快门和简短反馈，适合连续操作。详见[性能审核与测试范围](docs/capture-performance.md)。
+
+### 4. 可选：接入 AI 编程工具（MCP + Agent Skill）
 - 打开悬浮窗右上角 **设置**：
   - 点击 **复制 MCP JSON** 或 **Claude CLI**，粘贴到你的 AI 客户端配置中。配置**不绑定 `--repo`**，一次接入即可在多个 fork / worktree 间复用（工具调用时可显式传 `repo`，省略时自动跟随 HUD 当前打开的仓库）。
   - 点击 **复制 Skill** 或 **Skill 目录**，将内置的 [skills/baas-capture/SKILL.md](skills/baas-capture/SKILL.md) 安装到你的 Agent 环境。

@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using BAASCapture.Core;
 using BAASCapture.Interop;
@@ -86,7 +85,11 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     private DispatcherTimer? _hudSyncTimer;
     private int? _lastSeenControlSeq;
     private double _lastSeenPlansMtime;
-    private readonly Dictionary<string, BitmapSource> _imageCache = new(StringComparer.OrdinalIgnoreCase);
+    private (string Repo, string Locale, string Module) Scope => (RepoRoot, SelectedLocale, SelectedModule);
+    private (string, string, string)? _loadedScope;
+    private bool _isEditingFrame;
+    private bool _pollingHud;
+    private int _requestId;
 
     // Persistent settings
     private string _repoRoot = "";
@@ -135,8 +138,9 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     private bool _isVerifying;
     private string? _statusBanner;
     private bool _statusBannerIsError;
-    private int _captureFlashToken;
-    private int _imageVersionToken;
+    public enum CaptureResult { Saved, Warning, Failed }
+    public (string CapturedAt, long Milliseconds)? LastTiming { get; private set; }
+    public int TaskRevision { get; private set; }
     private bool _showLoupe;
     private VerifyReport? _verifyReport;
 
@@ -152,7 +156,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public Action? OnOpenDevicePopoverRequested;
     public Action? OnOpenVerifyWindowRequested;
     public Action? OnLoupeContentUpdated;
-    public Action? OnCaptureFlash;
+    public Action<CaptureResult>? OnCaptureFlash;
     public Action<string?>? OnActiveKeyChanged;
 
     public CaptureViewModel()
@@ -237,8 +241,6 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public bool IsVerifying { get => _isVerifying; private set => Set(ref _isVerifying, value); }
     public string? StatusBanner { get => _statusBanner; private set => Set(ref _statusBanner, value); }
     public bool StatusBannerIsError { get => _statusBannerIsError; private set => Set(ref _statusBannerIsError, value); }
-    public int CaptureFlashToken { get => _captureFlashToken; private set => Set(ref _captureFlashToken, value); }
-    public int ImageVersionToken { get => _imageVersionToken; private set => Set(ref _imageVersionToken, value); }
     public bool ShowLoupe { get => _showLoupe; private set => Set(ref _showLoupe, value); }
     public VerifyReport? VerifyReport { get => _verifyReport; private set => Set(ref _verifyReport, value); }
 
@@ -657,6 +659,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public async Task StartAsync()
     {
         BackendReady = false;
+        _loadedScope = null;
         BackendError = null;
         BackendErrorIsMissingPython = false;
         BackendStatusText = "正在启动共享引擎…";
@@ -818,20 +821,34 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public async Task SyncHudStateAsync(bool applyRemoteControl)
     {
         if (_client is null) return;
+        if (applyRemoteControl)
+        {
+            if (_pollingHud || IsCapturing || _isEditingFrame) return;
+            _pollingHud = true;
+        }
+        var repo = RepoRoot;
+        var client = _client;
         HUDStateResponse state;
         try
         {
-            state = await _client.HudStateAsync(RepoRoot);
+            state = await client.HudStateAsync(repo, cachedGit: applyRemoteControl);
         }
         catch
         {
             return;
         }
+        finally
+        {
+            if (applyRemoteControl) _pollingHud = false;
+        }
+        if (repo != RepoRoot || client != _client) return;
 
+        if (applyRemoteControl && (IsCapturing || _isEditingFrame)) return;
         GitBranch = state.Git.Branch;
-        GitBranches = state.Git.Branches ?? new List<string>();
+        var branches = state.Git.Branches ?? new List<string>();
+        if (!GitBranches.SequenceEqual(branches)) GitBranches = branches;
         GitDirtyCount = state.Git.DirtyCount;
-        GitDirtyFiles = state.Git.DirtyFiles;
+        if (!GitDirtyFiles.SequenceEqual(state.Git.DirtyFiles)) GitDirtyFiles = state.Git.DirtyFiles;
 
         if (_lastSeenControlSeq is null)
         {
@@ -842,9 +859,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
 
         if (applyRemoteControl && state.Seq > _lastSeenControlSeq.Value)
         {
-            _lastSeenControlSeq = state.Seq;
-            _lastSeenPlansMtime = state.PlansMtime;
-
+            var previousRevision = TaskRevision;
             var changedRepo = false;
             if (!string.IsNullOrWhiteSpace(state.Repo) && EnvironmentSupport.IsValidBAASRepo(state.Repo))
             {
@@ -881,6 +896,9 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             else if (HasValidRepo)
                 await ReloadTasksAsync();
 
+            if (TaskRevision == previousRevision || Scope != _loadedScope) return;
+            _lastSeenControlSeq = state.Seq;
+            _lastSeenPlansMtime = state.PlansMtime;
             if (!string.IsNullOrWhiteSpace(state.ActiveKey))
             {
                 SelectTask(state.ActiveKey);
@@ -892,10 +910,12 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        if (HasValidRepo && state.PlansMtime > _lastSeenPlansMtime)
+        if (state.PlansMtime != _lastSeenPlansMtime && HasValidRepo)
         {
-            _lastSeenPlansMtime = state.PlansMtime;
+            var previousRevision = TaskRevision;
             await ReloadTasksAsync();
+            if (TaskRevision == previousRevision) return;
+            _lastSeenPlansMtime = state.PlansMtime;
             ShowBanner("已同步 MCP 清单", isError: false);
         }
     }
@@ -1041,18 +1061,31 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public async Task ApplyCropBoxAsync(string key, int[] box)
+    public async Task ApplyCropBoxAsync(string key, string capturedAt, int[] box)
     {
-        if (_client is null) return;
+        if (_client is null || _loadedScope != Scope || IsCapturing || _isEditingFrame
+            || Navigator.LastCapturedTask?.Key != key || Navigator.LastCapturedTask?.Capture?.CapturedAt != capturedAt)
+        {
+            ShowBanner("截图已变化或正在处理，请重新检查裁剪框", isError: true);
+            return;
+        }
+        var requested = Scope;
+        var client = _client;
+        _isEditingFrame = true;
         try
         {
-            var res = await _client.ApplyCropAsync(RepoRoot, SelectedLocale, SelectedModule, key, box);
+            var res = await client.ApplyCropAsync(RepoRoot, SelectedLocale, SelectedModule, key, box, capturedAt: capturedAt);
+            if (requested != Scope || _client != client) return;
             await ReloadTasksAsync();
             ShowBanner($"已写入 {res.Result.Key} ({res.Result.Size[0]}×{res.Result.Size[1]})", isError: false);
         }
         catch (Exception ex)
         {
             ShowBanner($"写入失败：{ex.Message}", isError: true);
+        }
+        finally
+        {
+            _isEditingFrame = false;
         }
     }
 
@@ -1121,7 +1154,14 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         if (_client is null) return;
         try
         {
-            var resp = await _client.SessionTasksAsync(RepoRoot, SelectedLocale, SelectedModule);
+            var requested = Scope;
+            var revision = ++_requestId;
+            var client = _client;
+            var resp = await client.SessionTasksAsync(RepoRoot, SelectedLocale, SelectedModule);
+            if (revision != _requestId || requested != Scope || client != _client) return;
+            if (_loadedScope != requested && ShowLoupe) CloseLoupe();
+            _loadedScope = requested;
+            TaskRevision++;
             SessionDir = resp.SessionDir;
             ModuleDisplayName = resp.DisplayName;
             ModulePriority = resp.Priority;
@@ -1133,8 +1173,6 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 activeKey: null,
                 lastCapturedKey: resp.LastCapturedKey
             );
-            _imageCache.Clear();
-            ImageVersionToken++;
             OnLoupeContentUpdated?.Invoke();
         }
         catch (Exception ex)
@@ -1178,7 +1216,14 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task CaptureCurrentAsync()
     {
-        if (_client is null || IsCapturing) return;
+        if (_client is null || IsCapturing || _isEditingFrame) return;
+        if (_loadedScope != Scope)
+        {
+            ShowBanner("当前清单未就绪，请刷新后再拍", isError: true);
+            return;
+        }
+        var client = _client;
+        var requested = Scope;
         var task = Navigator.ActiveTask;
         if (task is null)
         {
@@ -1193,24 +1238,26 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
+        var started = Stopwatch.GetTimestamp();
         IsCapturing = true;
         if (SoundEnabled) SoundFeedback.PlayShutter();
-        CaptureFlashToken++;
-        OnCaptureFlash?.Invoke();
 
         try
         {
-            var resp = await _client.CaptureAsync(
+            var resp = await client.CaptureAsync(
                 SelectedSerial,
                 RepoRoot,
                 SelectedLocale,
                 SelectedModule,
                 task.Key
             );
+            if (requested != Scope || _loadedScope != requested || client != _client) return;
             var cap = resp.Capture;
-            InvalidateCachedImages(cap);
+            LastTiming = (cap.CapturedAt, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            _requestId++;
             Navigator.RecordCapture(cap);
-            ImageVersionToken++;
+            OnCaptureFlash?.Invoke(cap.Quality.IsError ? CaptureResult.Failed
+                : cap.Quality.IsWarning ? CaptureResult.Warning : CaptureResult.Saved);
             NotifyNavigatorChanged();
             OnLoupeContentUpdated?.Invoke();
 
@@ -1225,11 +1272,14 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             }
             else
             {
-                ShowBanner($"#{task.Index} {task.Key}", isError: false);
+                StatusBanner = null;
+                StatusBannerIsError = false;
             }
         }
         catch (Exception ex)
         {
+            if (requested != Scope || client != _client) return;
+            OnCaptureFlash?.Invoke(CaptureResult.Failed);
             if (SoundEnabled) SoundFeedback.PlayWarning();
             ShowBanner($"拍摄失败：{ex.Message}", isError: true);
         }
@@ -1241,29 +1291,44 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task RetakeLastAsync()
     {
-        if (_client is null) return;
-        var key = Navigator.PrepareRetakeLast();
-        if (key is null)
+        if (Navigator.LastCapturedTask is not { } last)
         {
             ShowBanner("无可撤回项", isError: false);
             return;
         }
-        NotifyNavigatorChanged();
-        try { await _client.ClearCaptureAsync(SelectedLocale, SelectedModule, key); } catch { }
-        if (SoundEnabled) SoundFeedback.PlayStep();
-        ShowBanner($"已撤回 {key}", isError: false);
-        OnLoupeContentUpdated?.Invoke();
+        await ClearCaptureAsync(last.Key, retaking: true);
     }
 
-    public async Task ClearCaptureAsync(string key)
+    public async Task ClearCaptureAsync(string key, bool retaking = false)
     {
-        if (_client is null) return;
-        try { await _client.ClearCaptureAsync(SelectedLocale, SelectedModule, key); } catch { }
-        Navigator.ClearCapture(key);
-        Navigator.Select(key);
-        ImageVersionToken++;
-        NotifyNavigatorChanged();
-        OnLoupeContentUpdated?.Invoke();
+        if (_client is null || IsCapturing || _isEditingFrame || _loadedScope != Scope) return;
+        var requested = Scope;
+        var client = _client;
+        var capture = Navigator.Tasks.FirstOrDefault(t => t.Key == key)?.Capture;
+        if (capture is null) return;
+        _isEditingFrame = true;
+        try
+        {
+            await client.ClearCaptureAsync(SelectedLocale, SelectedModule, key, capturedAt: capture.CapturedAt);
+            if (requested != Scope || client != _client) return;
+            _requestId++;
+            Navigator.ClearCapture(key);
+            NotifyNavigatorChanged();
+            OnLoupeContentUpdated?.Invoke();
+            if (retaking)
+            {
+                if (SoundEnabled) SoundFeedback.PlayStep();
+                ShowBanner($"已撤回 {key}", isError: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"撤回失败：{ex.Message}", isError: true);
+        }
+        finally
+        {
+            _isEditingFrame = false;
+        }
     }
 
     public void SkipCurrent()
@@ -1282,7 +1347,6 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
 
     public void ToggleLoupe()
     {
-        if (Navigator.LastCapturedTask is null) return;
         if (ShowLoupe)
             CloseLoupe();
         else
@@ -1300,30 +1364,9 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 NotifyNavigatorChanged();
             }
         }
-        var target = Navigator.LastCapturedTask;
-        if (target is null) return;
-
+        if (Navigator.LastCapturedTask is null) return;
         ShowLoupe = true;
         OnToggleLoupeWindow?.Invoke(true);
-        OnLoupeContentUpdated?.Invoke();
-
-        _ = EnsureLoupeInBackgroundAsync(target);
-    }
-
-    private async Task EnsureLoupeInBackgroundAsync(CaptureTaskItem target)
-    {
-        if (_client is null) return;
-        try
-        {
-            await _client.EnsureLoupeAsync(RepoRoot, SelectedLocale, SelectedModule, target.Key);
-            if (target.Capture is not null)
-            {
-                InvalidateCachedImages(target.Capture);
-            }
-            ImageVersionToken++;
-            OnLoupeContentUpdated?.Invoke();
-        }
-        catch { }
     }
 
     public void CloseLoupe()
@@ -1348,47 +1391,6 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         finally
         {
             IsVerifying = false;
-        }
-    }
-
-    // MARK: - Lock-Free Local Image Loading
-
-    public BitmapSource? LoadLocalImage(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-        var cacheKey = $"{path}#{ImageVersionToken}";
-        if (_imageCache.TryGetValue(cacheKey, out var cached))
-        {
-            return cached;
-        }
-        try
-        {
-            var bytes = File.ReadAllBytes(path);
-            using var ms = new MemoryStream(bytes, writable: false);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
-            _imageCache[cacheKey] = bmp;
-            return bmp;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private void InvalidateCachedImages(CaptureRecord record)
-    {
-        var prefixes = new[] { record.RawPath, record.FocusPath, record.ThumbPath, record.LoupePath };
-        var toRemove = _imageCache.Keys
-            .Where(k => prefixes.Any(p => !string.IsNullOrEmpty(p) && k.StartsWith(p, StringComparison.OrdinalIgnoreCase)))
-            .ToList();
-        foreach (var k in toRemove)
-        {
-            _imageCache.Remove(k);
         }
     }
 

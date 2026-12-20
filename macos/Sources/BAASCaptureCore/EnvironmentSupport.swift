@@ -31,6 +31,13 @@ public enum EnvironmentSupport {
         return URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardizedFileURL.path
     }
 
+    /// Lexically remove dot segments without resolving a venv's python symlink to its base interpreter.
+    public static func pythonExecutablePath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath).standardized.path
+    }
+
     /// Deduplicate and prepend a repository path to the recent-repos history list.
     public static func updateRecentRepos(_ current: [String], adding path: String, limit: Int = 8) -> [String] {
         let norm = normalizePath(path)

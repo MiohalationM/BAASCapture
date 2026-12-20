@@ -69,8 +69,12 @@ public sealed class BackendClient : IDisposable
         return PostAsync<BackendConfigResponse>("config", payload, ct);
     }
 
-    public Task<HUDStateResponse> HudStateAsync(string repoRoot, CancellationToken ct = default) =>
-        GetAsync<HUDStateResponse>("hud/state", new Dictionary<string, string> { ["repo"] = repoRoot }, ct);
+    public Task<HUDStateResponse> HudStateAsync(string repoRoot, CancellationToken ct = default, bool cachedGit = false)
+    {
+        var query = new Dictionary<string, string> { ["repo"] = repoRoot };
+        if (cachedGit) query["git"] = "cached";
+        return GetAsync<HUDStateResponse>("hud/state", query, ct);
+    }
 
     public Task<DeviceListResponse> ListDevicesAsync(bool probeLocal = false, CancellationToken ct = default) =>
         GetAsync<DeviceListResponse>(
@@ -126,8 +130,9 @@ public sealed class BackendClient : IDisposable
         string locale,
         string module,
         string key,
-        CancellationToken ct = default) =>
-        PostAsync<SimpleActionResponse>("capture/clear", new { locale, module, key }, ct);
+        CancellationToken ct = default,
+        string? capturedAt = null) =>
+        PostAsync<SimpleActionResponse>("capture/clear", new { locale, module, key, capturedAt }, ct);
 
     public Task<LoupeActionResponse> EnsureLoupeAsync(
         string repoRoot,
@@ -150,10 +155,11 @@ public sealed class BackendClient : IDisposable
         string module,
         string key,
         int[] box,
-        CancellationToken ct = default) =>
+        CancellationToken ct = default,
+        string? capturedAt = null) =>
         PostAsync<CropApplyResponse>(
             "crop/apply",
-            new { repo = repoRoot, locale, module, key, box },
+            new { repo = repoRoot, locale, module, key, box, capturedAt },
             ct
         );
 

@@ -14,6 +14,10 @@ final class LoupePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func performClose(_ sender: Any?) {
+        onEscape?()
+    }
+
     override func cancelOperation(_ sender: Any?) {
         onEscape?()
     }
@@ -96,8 +100,13 @@ final class FloatingHUDController {
         }
         viewModel.onAlphaChanged = { [weak self] alpha in
             guard let self else { return }
+            guard self.panel.alphaValue != alpha else { return }
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                self.panel.alphaValue = alpha
+                return
+            }
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
+                ctx.duration = 0.12
                 self.panel.animator().alphaValue = alpha
             }
         }
@@ -151,7 +160,7 @@ final class FloatingHUDController {
             frame.size.height = targetH
             frame.origin.y = max((panel.screen?.visibleFrame.minY ?? 20) + 8, topY - targetH)
         }
-        panel.setFrame(frame, display: true, animate: true)
+        panel.setFrame(frame, display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
 
     func showHUD() {
@@ -161,7 +170,7 @@ final class FloatingHUDController {
     func toggleHUD() {
         if panel.isVisible {
             panel.orderOut(nil)
-            loupePanel?.orderOut(nil)
+            viewModel.closeLoupe()
         } else {
             panel.orderFront(nil)
         }
@@ -170,6 +179,7 @@ final class FloatingHUDController {
     func setLoupeVisible(_ visible: Bool) {
         if !visible {
             loupePanel?.orderOut(nil)
+            loupePanel?.contentView = nil
             return
         }
         if loupePanel == nil {
@@ -200,8 +210,10 @@ final class FloatingHUDController {
             lp.onEscape = { [weak self] in
                 self?.viewModel.closeLoupe()
             }
-            lp.contentView = NSHostingView(rootView: LoupeInspectorView(vm: viewModel))
             self.loupePanel = lp
+        }
+        if !(loupePanel?.contentView is NSHostingView<LoupeInspectorView>) {
+            loupePanel?.contentView = NSHostingView(rootView: LoupeInspectorView(vm: viewModel))
         }
         loupePanel?.appearance = nsAppearance(for: viewModel.appearanceMode)
         loupePanel?.orderFront(nil)

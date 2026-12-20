@@ -491,7 +491,7 @@
                            FontSize="11.5"
                            Foreground="{DynamicResource ThemeTextSecondaryBrush}"
                            TextWrapping="Wrap"
-                           MaxHeight="34"
+                           Height="34"
                            TextTrimming="CharacterEllipsis"
                            Margin="0,0,0,9" />
 
@@ -512,7 +512,9 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="拍摄" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock x:Name="MiniCaptureLabel" Grid.Column="0" Text="拍摄" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock x:Name="MiniResultText" Grid.Column="1" FontSize="10.5" Margin="4,0,6,0"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" HorizontalAlignment="Right" />
                             <Border Grid.Column="2" Background="#33FFFFFF" CornerRadius="4" Padding="5,1.5" VerticalAlignment="Center">
                                 <TextBlock x:Name="MiniCaptureShortcutText" Text="Alt+Shift+S" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="White" />
                             </Border>
@@ -575,82 +577,8 @@
                                 </Border>
                             </Grid>
 
-                            <!-- Instruction + Caution -->
-                            <TextBlock x:Name="MissionInstructionText"
-                                       FontSize="12"
-                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,0,0,4" />
-
-                            <StackPanel x:Name="MissionCautionRow" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,0,6">
-                                <Path Data="M 6,1 L 11.5,10.5 L 0.5,10.5 Z M 6,4.5 L 6,7.2 M 6,8.8 L 6,9"
-                                      Stroke="{DynamicResource ThemeAmberBrush}"
-                                      StrokeThickness="1.3"
-                                      StrokeLineJoin="Round"
-                                      Width="11" Height="10"
-                                      Margin="0,2,5,0"
-                                      VerticalAlignment="Top"
-                                      Stretch="Uniform" />
-                                <TextBlock x:Name="MissionCautionText"
-                                           FontSize="11.5"
-                                           FontWeight="Medium"
-                                           Foreground="{DynamicResource ThemeAmberBrush}"
-                                           TextWrapping="Wrap" />
-                            </StackPanel>
-
-                            <!-- Reference Specimen Well -->
-                            <Border x:Name="ReferenceWellBorder"
-                                    Visibility="Collapsed"
-                                    Height="56"
-                                    Margin="0,4,0,4"
-                                    Background="{DynamicResource ThemePreviewWellBrush}"
-                                    BorderBrush="{DynamicResource ThemeHairlineBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="7">
-                                <Grid>
-                                    <Image x:Name="ReferenceSpecimenImage"
-                                           Stretch="Uniform"
-                                           MaxHeight="44"
-                                           Margin="10,6"
-                                           RenderOptions.BitmapScalingMode="HighQuality" />
-                                    <Border HorizontalAlignment="Right"
-                                            VerticalAlignment="Top"
-                                            Margin="4"
-                                            Background="{DynamicResource ThemeSurfaceSolidBrush}"
-                                            Opacity="0.9"
-                                            CornerRadius="4"
-                                            Padding="5,1.5">
-                                        <TextBlock x:Name="ReferenceLocaleBadgeText"
-                                                   FontFamily="{StaticResource MonoFont}"
-                                                   FontSize="9"
-                                                   FontWeight="Medium"
-                                                   Foreground="{DynamicResource ThemeTextMutedBrush}" />
-                                    </Border>
-                                </Grid>
-                            </Border>
-
-                            <!-- Key + Box Coords -->
-                            <Grid Margin="0,2,0,8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="MissionKeyText"
-                                           Grid.Column="0"
-                                           FontFamily="{StaticResource MonoFont}"
-                                           FontSize="10.5"
-                                           Foreground="{DynamicResource ThemeTextMutedBrush}"
-                                           TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="MissionBoxText"
-                                           Grid.Column="1"
-                                           FontFamily="{StaticResource MonoFont}"
-                                           FontSize="10.5"
-                                           Foreground="{DynamicResource ThemeTextMutedBrush}"
-                                           Margin="8,0,0,0" />
-                            </Grid>
-
                             <!-- Shutter & Step Controls -->
-                            <Grid>
+                            <Grid Margin="0,2,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
@@ -724,6 +652,80 @@
                                           Width="11" Height="11"
                                           Stretch="Uniform" />
                                 </Button>
+                            </Grid>
+
+                            <!-- Instruction + Caution -->
+                            <TextBlock x:Name="MissionInstructionText"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,0,0,4" />
+
+                            <StackPanel x:Name="MissionCautionRow" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,0,6">
+                                <Path Data="M 6,1 L 11.5,10.5 L 0.5,10.5 Z M 6,4.5 L 6,7.2 M 6,8.8 L 6,9"
+                                      Stroke="{DynamicResource ThemeAmberBrush}"
+                                      StrokeThickness="1.3"
+                                      StrokeLineJoin="Round"
+                                      Width="11" Height="10"
+                                      Margin="0,2,5,0"
+                                      VerticalAlignment="Top"
+                                      Stretch="Uniform" />
+                                <TextBlock x:Name="MissionCautionText"
+                                           FontSize="11.5"
+                                           FontWeight="Medium"
+                                           Foreground="{DynamicResource ThemeAmberBrush}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <!-- Reference Specimen Well -->
+                            <Border x:Name="ReferenceWellBorder"
+                                    Visibility="Collapsed"
+                                    Height="56"
+                                    Margin="0,4,0,4"
+                                    Background="{DynamicResource ThemePreviewWellBrush}"
+                                    BorderBrush="{DynamicResource ThemeHairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="7">
+                                <Grid>
+                                    <Image x:Name="ReferenceSpecimenImage"
+                                           Stretch="Uniform"
+                                           MaxHeight="44"
+                                           Margin="10,6"
+                                           RenderOptions.BitmapScalingMode="HighQuality" />
+                                    <Border HorizontalAlignment="Right"
+                                            VerticalAlignment="Top"
+                                            Margin="4"
+                                            Background="{DynamicResource ThemeSurfaceSolidBrush}"
+                                            Opacity="0.9"
+                                            CornerRadius="4"
+                                            Padding="5,1.5">
+                                        <TextBlock x:Name="ReferenceLocaleBadgeText"
+                                                   FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="9"
+                                                   FontWeight="Medium"
+                                                   Foreground="{DynamicResource ThemeTextMutedBrush}" />
+                                    </Border>
+                                </Grid>
+                            </Border>
+
+                            <!-- Key + Box Coords -->
+                            <Grid Margin="0,2,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="MissionKeyText"
+                                           Grid.Column="0"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource ThemeTextMutedBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock x:Name="MissionBoxText"
+                                           Grid.Column="1"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource ThemeTextMutedBrush}"
+                                           Margin="8,0,0,0" />
                             </Grid>
                         </StackPanel>
 
@@ -802,11 +804,15 @@
                             </Button>
                         </Grid>
 
-                        <TextBlock x:Name="ReviewTelemetryText"
-                                   FontFamily="{StaticResource MonoFont}"
-                                   FontSize="10.5"
-                                   Foreground="{DynamicResource ThemeTextMutedBrush}"
-                                   TextTrimming="CharacterEllipsis" />
+                        <DockPanel>
+                            <TextBlock x:Name="ReviewDurationText" DockPanel.Dock="Right" Margin="6,0,0,0"
+                                       FontFamily="{StaticResource MonoFont}" FontSize="10.5"
+                                       Foreground="{DynamicResource ThemeTextSecondaryBrush}"
+                                       ToolTip="从触发拍摄到收到保存和质检结果的耗时" />
+                            <TextBlock x:Name="ReviewTelemetryText" FontFamily="{StaticResource MonoFont}"
+                                       FontSize="10.5" Foreground="{DynamicResource ThemeTextMutedBrush}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
                     </StackPanel>
                 </Border>
 
@@ -956,7 +962,7 @@
             </Border>
         </Border>
 
-        <!-- Capture Green Flash Overlay -->
+        <!-- Shutter acknowledgement and quality feedback -->
         <Border x:Name="CaptureFlashBorder"
                 Grid.Row="0"
                 Grid.RowSpan="2"

@@ -260,20 +260,34 @@ def _audit_item(
     }
 
 
+def _module_path(repo_root: str, locale: str, module_id: str) -> str:
+    return os.path.join(
+        repo_root, "src", "images", locale, "x_y_range", *module_id.split("/")
+    ) + ".py"
+
+
+def load_module(repo_root: str, locale: str, module_id: str) -> Dict[str, object]:
+    """Read only coordinates. Keep guides, image audits and sorting off the shutter path."""
+    path = _module_path(repo_root, locale, module_id)
+    parsed = parse_xy_range_file(path)
+    if not parsed:
+        raise FileNotFoundError("x_y_range file not found or invalid: %s" % path)
+    return parsed
+
+
 def find_reference_template(
-    repo_root: str, locale: str, module_id: str, key: str
+    repo_root: str, locale: str, module_id: str, key: str,
+    parsed_by_locale: Optional[Dict[str, Optional[dict]]] = None,
 ) -> Optional[Dict[str, object]]:
     """Find the cleanest existing template PNG from another locale for visual reference."""
     candidates = REFERENCE_PRIORITY.get(locale, ["CN", "Global_en-us", "JP"]) + [locale]
-    seen = set()
-    for ref_locale in candidates:
-        if ref_locale in seen:
-            continue
-        seen.add(ref_locale)
-        py_path = os.path.join(
-            repo_root, "src", "images", ref_locale, "x_y_range", *module_id.split("/")
-        ) + ".py"
-        parsed = parse_xy_range_file(py_path)
+    # Request-local only. A crop, branch switch or external edit is visible on the next request.
+    if parsed_by_locale is None:
+        parsed_by_locale = {}
+    for ref_locale in dict.fromkeys(candidates):
+        if ref_locale not in parsed_by_locale:
+            parsed_by_locale[ref_locale] = parse_xy_range_file(_module_path(repo_root, ref_locale, module_id))
+        parsed = parsed_by_locale[ref_locale]
         if not parsed:
             continue
         xy = parsed["x_y_range"]
@@ -400,12 +414,8 @@ def build_repo_audit_summary(repo_root: str) -> Dict[str, object]:
 
 def get_module_tasks(repo_root: str, locale: str, module_id: str) -> Dict[str, object]:
     """Return ordered capture tasks for (locale, module_id) with reference images & guides."""
-    py_path = os.path.join(
-        repo_root, "src", "images", locale, "x_y_range", *module_id.split("/")
-    ) + ".py"
-    parsed = parse_xy_range_file(py_path)
-    if not parsed:
-        raise FileNotFoundError("x_y_range file not found or invalid: %s" % py_path)
+    parsed = load_module(repo_root, locale, module_id)
+    parsed_by_locale = {locale: parsed}
 
     guides = load_guides(repo_root)
     mod_guide = guides.get(module_id, {})
@@ -419,7 +429,7 @@ def get_module_tasks(repo_root: str, locale: str, module_id: str) -> Dict[str, o
         fallback_order += 1
         g = items_guide.get(key, {})
         audit = _audit_item(tpl_dir, key, box)
-        ref = find_reference_template(repo_root, locale, module_id, key)
+        ref = find_reference_template(repo_root, locale, module_id, key, parsed_by_locale)
         tasks.append(
             {
                 "key": key,
@@ -449,7 +459,7 @@ def get_module_tasks(repo_root: str, locale: str, module_id: str) -> Dict[str, o
         "priority": mod_guide.get("priority", ""),
         "prefix": parsed["prefix"],
         "imageRelPath": parsed["path"],
-        "xyRangeFile": py_path,
+        "xyRangeFile": parsed["file"],
         "templateDir": tpl_dir,
         "tasks": tasks,
     }

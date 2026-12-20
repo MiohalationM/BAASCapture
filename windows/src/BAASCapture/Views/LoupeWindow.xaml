@@ -110,6 +110,9 @@
                             Width="640"
                             Height="360"
                             IsHitTestVisible="False">
+                        <Border x:Name="TargetRect"
+                                BorderBrush="{DynamicResource ThemeEmeraldBrush}"
+                                BorderThickness="1.5" Visibility="Collapsed" />
                         <Line x:Name="CrosshairV"
                               Y1="0" Y2="360"
                               Stroke="{DynamicResource ThemeAccentTextBrush}"

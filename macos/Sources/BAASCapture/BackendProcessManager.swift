@@ -101,7 +101,7 @@ final class BackendProcessManager: @unchecked Sendable {
 
         var seen = Set<String>()
         for path in rawCandidates {
-            let norm = URL(fileURLWithPath: path).standardizedFileURL.path
+            let norm = EnvironmentSupport.pythonExecutablePath(path)
             guard seen.insert(norm).inserted else { continue }
             guard fm.isExecutableFile(atPath: norm) else { continue }
             if pythonHasCV2(norm) {
@@ -142,11 +142,11 @@ final class BackendProcessManager: @unchecked Sendable {
         let fm = FileManager.default
         let fastCandidate: String? = {
             if let pref = preferredPython?.trimmingCharacters(in: .whitespacesAndNewlines), !pref.isEmpty {
-                let norm = URL(fileURLWithPath: (pref as NSString).expandingTildeInPath).standardizedFileURL.path
+                let norm = EnvironmentSupport.pythonExecutablePath(pref)
                 return fm.isExecutableFile(atPath: norm) ? norm : nil
             }
             if let cached = cachedPython?.trimmingCharacters(in: .whitespacesAndNewlines), !cached.isEmpty {
-                let norm = URL(fileURLWithPath: (cached as NSString).expandingTildeInPath).standardizedFileURL.path
+                let norm = EnvironmentSupport.pythonExecutablePath(cached)
                 return fm.isExecutableFile(atPath: norm) ? norm : nil
             }
             return nil

@@ -53,7 +53,11 @@ final class CaptureViewModel {
     var statusBanner: String?
     var statusBannerIsError = false
     var captureFlashToken: Int = 0
-    var imageVersionToken: Int = 0
+    var captureResult = CaptureResult.saved
+    var lastTiming: (capturedAt: String, milliseconds: Int)?
+    var taskRevision = 0
+
+    enum CaptureResult { case saved, warning, failed }
     var showLoupe = false
     var showDevicePopover = false
     var showMCPPopover = false
@@ -77,7 +81,11 @@ final class CaptureViewModel {
     private var hudSyncTimer: Timer?
     private var lastSeenControlSeq: Int?
     private var lastSeenPlansMtime: Double = 0
-    private var imageCache: [String: NSImage] = [:]
+    private var scope: [String] { [repoRoot, selectedLocale, selectedModule] }
+    private var loadedScope: [String] = []
+    private var requestID = 0
+    private var isEditingFrame = false
+    private var pollingHUD = false
 
     init() {
         let defaults = UserDefaults.standard
@@ -217,7 +225,7 @@ final class CaptureViewModel {
     private func resolvedMCPPaths() -> (python: String, script: String) {
         let python: String
         if !pythonPath.isEmpty {
-            python = EnvironmentSupport.normalizePath(pythonPath)
+            python = EnvironmentSupport.pythonExecutablePath(pythonPath)
         } else if !resolvedPythonPath.isEmpty {
             python = resolvedPythonPath
         } else {
@@ -430,16 +438,26 @@ final class CaptureViewModel {
         }
     }
 
-    func applyCropBox(key: String, box: [Int]) async {
-        guard let client else { return }
+    func applyCropBox(key: String, capturedAt: String, box: [Int]) async {
+        guard let client, loadedScope == scope, !isCapturing, !isEditingFrame,
+              navigator.lastCapturedTask?.key == key,
+              navigator.lastCapturedTask?.capture?.capturedAt == capturedAt else {
+            showBanner("截图已变化或正在处理，请重新检查裁剪框", isError: true)
+            return
+        }
+        let requested = scope
+        isEditingFrame = true
+        defer { isEditingFrame = false }
         do {
             let res = try await client.applyCrop(
                 repoRoot: repoRoot,
                 locale: selectedLocale,
                 module: selectedModule,
                 key: key,
-                box: box
+                box: box,
+                capturedAt: capturedAt
             )
+            guard requested == scope, client === self.client else { return }
             await reloadTasks()
             showBanner("已写入 \(res.result.key) (\(res.result.size[0])×\(res.result.size[1]))", isError: false)
         } catch {
@@ -449,6 +467,7 @@ final class CaptureViewModel {
 
     func start() async {
         backendReady = false
+        loadedScope = []
         backendError = nil
         backendErrorIsMissingPython = false
         backendStatusText = "正在启动共享引擎..."
@@ -557,7 +576,7 @@ final class CaptureViewModel {
 
     private func startHUDSyncPolling() {
         hudSyncTimer?.invalidate()
-        // Zero-ADB local JSON check every 2s for instant MCP plan/locale auto-refresh
+        // MCP commands stay live. Only Git may be cached on periodic polls.
         hudSyncTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.syncHUDState(applyRemoteControl: true)
@@ -565,10 +584,18 @@ final class CaptureViewModel {
         }
     }
 
-    private func syncHUDState(applyRemoteControl: Bool) async {
+    func syncHUDState(applyRemoteControl: Bool) async {
         guard let client else { return }
-        guard let state = try? await client.hudState(repoRoot: repoRoot) else { return }
+        if applyRemoteControl {
+            guard !pollingHUD, !isCapturing, !isEditingFrame else { return }
+            pollingHUD = true
+        }
+        defer { if applyRemoteControl { pollingHUD = false } }
+        let repo = repoRoot
+        guard let state = try? await client.hudState(repoRoot: repo, cachedGit: applyRemoteControl),
+              repo == repoRoot, self.client === client else { return }
 
+        if applyRemoteControl && (isCapturing || isEditingFrame) { return }
         self.gitBranch = state.git.branch
         self.gitBranches = state.git.branches ?? []
         self.gitDirtyCount = state.git.dirtyCount
@@ -581,8 +608,7 @@ final class CaptureViewModel {
         }
 
         if applyRemoteControl, let prevSeq = lastSeenControlSeq, state.seq > prevSeq {
-            lastSeenControlSeq = state.seq
-            lastSeenPlansMtime = state.plansMtime
+            let previousRevision = taskRevision
             var changedRepo = false
             if let remoteRepo = state.repo,
                !remoteRepo.isEmpty,
@@ -614,6 +640,9 @@ final class CaptureViewModel {
             } else if hasValidRepo {
                 await reloadTasks()
             }
+            guard taskRevision != previousRevision, loadedScope == scope else { return }
+            lastSeenControlSeq = state.seq
+            lastSeenPlansMtime = state.plansMtime
             if let targetKey = state.activeKey, !targetKey.isEmpty {
                 navigator.select(key: targetKey)
             }
@@ -623,9 +652,11 @@ final class CaptureViewModel {
             return
         }
 
-        if hasValidRepo && state.plansMtime > lastSeenPlansMtime {
-            lastSeenPlansMtime = state.plansMtime
+        if state.plansMtime != lastSeenPlansMtime && hasValidRepo {
+            let previousRevision = taskRevision
             await reloadTasks()
+            guard taskRevision != previousRevision else { return }
+            lastSeenPlansMtime = state.plansMtime
             showBanner("已同步 MCP 清单", isError: false)
         }
     }
@@ -756,12 +787,20 @@ final class CaptureViewModel {
 
     func reloadTasks() async {
         guard let client else { return }
+        let requested = scope
+        requestID += 1
+        let revision = requestID
         do {
             let resp = try await client.sessionTasks(
                 repoRoot: repoRoot,
                 locale: selectedLocale,
                 module: selectedModule
             )
+            guard requested == scope, self.client === client else { return }
+            // A response started before a capture/clear may describe the previous frame.
+            guard revision == requestID else { return }
+            if loadedScope != requested, showLoupe { closeLoupe() }
+            loadedScope = requested
             self.sessionDir = resp.sessionDir
             self.moduleDisplayName = resp.displayName
             self.modulePriority = resp.priority
@@ -773,8 +812,7 @@ final class CaptureViewModel {
                 activeKey: nil,
                 lastCapturedKey: resp.lastCapturedKey
             )
-            imageCache.removeAll()
-            imageVersionToken += 1
+            taskRevision += 1
         } catch {
             showBanner(error.localizedDescription, isError: true)
         }
@@ -801,7 +839,12 @@ final class CaptureViewModel {
 
     func captureCurrent() async {
         guard let client else { return }
-        guard !isCapturing else { return }
+        guard !isCapturing, !isEditingFrame else { return }
+        guard loadedScope == scope else {
+            showBanner("当前清单未就绪，请刷新后再拍", isError: true)
+            return
+        }
+        let requested = scope
         guard let task = navigator.activeTask else {
             showBanner("无待拍项", isError: false)
             return
@@ -813,10 +856,9 @@ final class CaptureViewModel {
             return
         }
 
+        let started = ContinuousClock.now
         isCapturing = true
-        // Immediate tactile shutter confirmation on hotkey press (eliminates perceived lag)
         if soundEnabled { SoundFeedback.playShutter() }
-        captureFlashToken += 1
         defer { isCapturing = false }
 
         do {
@@ -827,10 +869,14 @@ final class CaptureViewModel {
                 module: selectedModule,
                 key: task.key
             )
+            guard requested == scope, loadedScope == requested, self.client === client else { return }
             let cap = resp.capture
-            invalidateCachedImages(for: cap)
+            let elapsed = started.duration(to: .now)
+            lastTiming = (cap.capturedAt, Int(elapsed / .milliseconds(1)))
+            requestID += 1
             navigator.recordCapture(cap)
-            imageVersionToken += 1
+            captureResult = cap.quality.isError ? .failed : (cap.quality.isWarning ? .warning : .saved)
+            captureFlashToken += 1
 
             if cap.quality.isError || cap.quality.isWarning {
                 if soundEnabled { SoundFeedback.playWarning() }
@@ -838,31 +884,44 @@ final class CaptureViewModel {
                     showBanner(first.message, isError: cap.quality.isError)
                 }
             } else {
-                showBanner("#\(task.index) \(task.key)", isError: false)
+                statusBanner = nil
+                statusBannerIsError = false
             }
         } catch {
+            guard requested == scope, self.client === client else { return }
+            captureResult = .failed
+            captureFlashToken += 1
             if soundEnabled { SoundFeedback.playWarning() }
             showBanner("拍摄失败：\(error.localizedDescription)", isError: true)
         }
     }
 
     func retakeLast() async {
-        guard let client else { return }
-        guard let key = navigator.prepareRetakeLast() else {
+        guard let key = navigator.lastCapturedTask?.key else {
             showBanner("无可撤回项", isError: false)
             return
         }
-        _ = try? await client.clearCapture(locale: selectedLocale, module: selectedModule, key: key)
-        if soundEnabled { SoundFeedback.playStep() }
-        showBanner("已撤回 \(key)", isError: false)
+        await clearCapture(key: key, retaking: true)
     }
 
-    func clearCapture(key: String) async {
-        guard let client else { return }
-        _ = try? await client.clearCapture(locale: selectedLocale, module: selectedModule, key: key)
-        navigator.clearCapture(key: key)
-        navigator.select(key: key)
-        imageVersionToken += 1
+    func clearCapture(key: String, retaking: Bool = false) async {
+        guard let client, !isCapturing, !isEditingFrame, loadedScope == scope else { return }
+        let requested = scope
+        guard let capturedAt = navigator.tasks.first(where: { $0.key == key })?.capture?.capturedAt else { return }
+        isEditingFrame = true
+        defer { isEditingFrame = false }
+        do {
+            _ = try await client.clearCapture(locale: selectedLocale, module: selectedModule, key: key, capturedAt: capturedAt)
+            guard requested == scope, self.client === client else { return }
+            requestID += 1
+            navigator.clearCapture(key: key)
+            if retaking {
+                if soundEnabled { SoundFeedback.playStep() }
+                showBanner("已撤回 \(key)", isError: false)
+            }
+        } catch {
+            showBanner("撤回失败：\(error.localizedDescription)", isError: true)
+        }
     }
 
     func skipCurrent() {
@@ -876,7 +935,6 @@ final class CaptureViewModel {
     }
 
     func toggleLoupe() {
-        guard navigator.lastCapturedTask != nil else { return }
         if showLoupe {
             closeLoupe()
         } else {
@@ -888,23 +946,9 @@ final class CaptureViewModel {
         if let key, let match = navigator.tasks.first(where: { $0.key == key && $0.isCaptured }) {
             navigator.lastCapturedKey = match.key
         }
-        guard let target = navigator.lastCapturedTask else { return }
+        guard navigator.lastCapturedTask != nil else { return }
         showLoupe = true
         onToggleLoupeWindow?(true)
-        Task {
-            guard let client else { return }
-            if (try? await client.ensureLoupe(
-                repoRoot: repoRoot,
-                locale: selectedLocale,
-                module: selectedModule,
-                key: target.key
-            )) != nil {
-                if let cap = target.capture {
-                    invalidateCachedImages(for: cap)
-                }
-                imageVersionToken += 1
-            }
-        }
     }
 
     func closeLoupe() {
@@ -953,29 +997,6 @@ final class CaptureViewModel {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(redacted, forType: .string)
         showBanner("已复制诊断信息", isError: false)
-    }
-
-    // MARK: - Local Image Loading
-
-    func loadLocalImage(path: String?) -> NSImage? {
-        guard let path, !path.isEmpty else { return nil }
-        let cacheKey = "\(path)#\(imageVersionToken)"
-        if let cached = imageCache[cacheKey] {
-            return cached
-        }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let img = NSImage(data: data) else {
-            return nil
-        }
-        imageCache[cacheKey] = img
-        return img
-    }
-
-    private func invalidateCachedImages(for record: CaptureRecord) {
-        let paths = [record.rawPath, record.focusPath, record.thumbPath, record.loupePath]
-        for p in paths {
-            imageCache = imageCache.filter { !$0.key.hasPrefix(p) }
-        }
     }
 
     func showBanner(_ message: String, isError: Bool) {

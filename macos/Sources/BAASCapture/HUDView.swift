@@ -74,14 +74,24 @@ struct StudioTheme {
     }
 
     var textMuted: Color {
-        isDark ? Color(red: 0.47, green: 0.51, blue: 0.59) : Color(red: 0.46, green: 0.50, blue: 0.56)
+        isDark ? Color(red: 0.57, green: 0.61, blue: 0.68) : Color(red: 0.36, green: 0.40, blue: 0.46)
     }
 }
 
 struct HUDRootView: View {
     @Bindable var vm: CaptureViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var flashOpacity: Double = 0
+
+    private var shutterTint: Color {
+        if vm.isCapturing { return theme.accent }
+        switch vm.captureResult {
+        case .saved: return theme.emerald
+        case .warning: return theme.amber
+        case .failed: return theme.crimson
+        }
+    }
     @State private var isDropTargeted = false
 
     private var theme: StudioTheme {
@@ -167,8 +177,8 @@ struct HUDRootView: View {
             }
 
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(theme.emerald, lineWidth: 2)
-                .opacity(flashOpacity)
+                .strokeBorder(shutterTint, lineWidth: 2)
+                .opacity(vm.isCapturing ? 0.65 : flashOpacity)
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -177,11 +187,12 @@ struct HUDRootView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
-        .onChange(of: vm.captureFlashToken) { _, _ in
+        .task(id: vm.captureFlashToken) {
+            guard vm.captureFlashToken > 0, !reduceMotion else { return }
             flashOpacity = 0.85
-            withAnimation(.easeOut(duration: 0.28)) {
-                flashOpacity = 0
-            }
+            try? await Task.sleep(for: .milliseconds(32))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.12)) { flashOpacity = 0 }
         }
         .sheet(isPresented: $vm.showAuditSheet) {
             AuditHotspotsSheet(vm: vm)
@@ -221,6 +232,7 @@ struct HUDRootView: View {
 // MARK: - 1. Unified Compact Chrome (2 Clean Rows)
 
 private struct TopChromeBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var vm: CaptureViewModel
     let theme: StudioTheme
 
@@ -422,7 +434,7 @@ private struct TopChromeBar: View {
                 Rectangle()
                     .fill(vm.navigator.isAllCaptured ? theme.emerald : theme.accent)
                     .frame(width: geo.size.width * progress, height: 2)
-                    .animation(.easeOut(duration: 0.22), value: progress)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: progress)
             }
             .frame(height: 2)
         }
@@ -442,6 +454,44 @@ private struct TopChromeBar: View {
 
 // MARK: - Mini Collapsed Bar Mode
 
+private struct ShutterButton: View {
+    @Bindable var vm: CaptureViewModel
+    let theme: StudioTheme
+    let retake: Bool
+
+    var body: some View {
+        Button {
+            Task { await vm.captureCurrent() }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: vm.isCapturing ? "camera.aperture" : "camera.fill")
+                    .frame(width: 15)
+                Text(vm.isCapturing ? "拍摄中…" : (retake ? "重拍" : "拍摄"))
+                Spacer(minLength: 4)
+                if vm.isMiniMode, !vm.isCapturing, !vm.statusBannerIsError {
+                    if let last = vm.navigator.lastCapturedTask,
+                       let timing = vm.lastTiming, timing.capturedAt == last.capture?.capturedAt {
+                        Text(last.capture?.quality.warnings.isEmpty == false ? "#\(last.index) 待检查" : "✓ #\(last.index) · \(timing.milliseconds) ms")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .monospacedDigit()
+                            .help(vm.statusBanner ?? "已保存")
+                    }
+                }
+                KeycapPill(theme: theme, text: vm.shortcuts.spec(for: .capture).displayString, inverted: true)
+            }
+            .font(.system(size: 12.5, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 11)
+            .frame(maxWidth: .infinity)
+            .frame(height: vm.isMiniMode ? 29 : 31)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.accent).brightness(vm.isCapturing ? -0.09 : 0))
+            .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.isCapturing)
+    }
+}
+
 private struct MiniMissionStrip: View {
     @Bindable var vm: CaptureViewModel
     let theme: StudioTheme
@@ -460,29 +510,16 @@ private struct MiniMissionStrip: View {
                     CostTag(theme: theme, cost: task.cost)
                 }
 
-                Text(task.instruction)
+                let message = vm.statusBannerIsError ? (vm.statusBanner ?? task.instruction) : task.instruction
+                Text(message)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(theme.textSecondary)
+                    .foregroundStyle(vm.statusBannerIsError ? theme.crimson : theme.textSecondary)
                     .lineLimit(2)
+                    .frame(height: 29, alignment: .topLeading)
+                    .help(message)
 
                 HStack(spacing: 6) {
-                    Button {
-                        Task { await vm.captureCurrent() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "camera.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("拍摄")
-                                .font(.system(size: 12, weight: .semibold))
-                            Spacer()
-                            KeycapPill(theme: theme, text: vm.shortcuts.spec(for: .capture).displayString, inverted: true)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(height: 29)
-                        .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
+                    ShutterButton(vm: vm, theme: theme, retake: task.isCaptured)
 
                     CompactControlButton(theme: theme, symbol: "arrow.counterclockwise", help: "重拍上一张") {
                         Task { await vm.retakeLast() }
@@ -520,13 +557,34 @@ private struct MissionFocusSection: View {
                     CostTag(theme: theme, cost: task.cost)
                 }
 
+                // Shutter & Step Controls
+                HStack(spacing: 6) {
+                    ShutterButton(vm: vm, theme: theme, retake: task.isCaptured)
+
+                    CompactControlButton(
+                        theme: theme,
+                        symbol: "chevron.left",
+                        help: "上一项 \(vm.shortcuts.spec(for: .previousItem).displayString)"
+                    ) {
+                        vm.movePrevious()
+                    }
+
+                    CompactControlButton(
+                        theme: theme,
+                        symbol: "forward.end.fill",
+                        help: "跳过 \(vm.shortcuts.spec(for: .skipNext).displayString)"
+                    ) {
+                        vm.skipCurrent()
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 3) {
                     Text(task.instruction)
                         .font(.system(size: 12))
                         .foregroundStyle(theme.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if !task.caution.isEmpty {
+                    if !task.caution.isEmpty && task.caution != task.cost.badgeTitle {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 10))
@@ -541,14 +599,12 @@ private struct MissionFocusSection: View {
 
                 // Reference Specimen Well
                 VStack(alignment: .leading, spacing: 4) {
-                    if let ref = task.reference, let refImg = vm.loadLocalImage(path: ref.path) {
+                    if let ref = task.reference {
                         ZStack(alignment: .topTrailing) {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
                                 .fill(theme.previewWell)
-                            Image(nsImage: refImg)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
+                            FramePreview(path: ref.path)
+                                .id(vm.taskRevision)
                                 .frame(maxWidth: .infinity, maxHeight: 44)
                                 .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 .shadow(color: Color.black.opacity(theme.isDark ? 0.35 : 0.14), radius: 2, y: 1)
@@ -572,6 +628,7 @@ private struct MissionFocusSection: View {
 
                     HStack {
                         Text(task.key)
+                            .help(task.key)
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(theme.textMuted)
                             .lineLimit(1)
@@ -579,50 +636,6 @@ private struct MissionFocusSection: View {
                         Text(task.boxLabel)
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(theme.textMuted)
-                    }
-                }
-
-                // Shutter & Step Controls
-                HStack(spacing: 6) {
-                    Button {
-                        Task { await vm.captureCurrent() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if vm.isCapturing {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: "camera.fill")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                            }
-                            Text(task.isCaptured ? "重拍" : "拍摄")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Spacer(minLength: 4)
-                            KeycapPill(theme: theme, text: vm.shortcuts.spec(for: .capture).displayString, inverted: true)
-                        }
-                        .padding(.horizontal, 11)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 31)
-                        .background(theme.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(vm.isCapturing)
-
-                    CompactControlButton(
-                        theme: theme,
-                        symbol: "chevron.left",
-                        help: "上一项 \(vm.shortcuts.spec(for: .previousItem).displayString)"
-                    ) {
-                        vm.movePrevious()
-                    }
-
-                    CompactControlButton(
-                        theme: theme,
-                        symbol: "forward.end.fill",
-                        help: "跳过 \(vm.shortcuts.spec(for: .skipNext).displayString)"
-                    ) {
-                        vm.skipCurrent()
                     }
                 }
             } else {
@@ -685,9 +698,9 @@ private struct InstantReviewStrip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 6.5, height: 6.5)
+                Image(systemName: capture.quality.warnings.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(statusColor)
 
                 Text("#\(task.index) \(task.key)")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -719,15 +732,10 @@ private struct InstantReviewStrip: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(theme.previewWell)
-                        if let focusImg = vm.loadLocalImage(path: capture.focusPath) {
-                            Image(nsImage: focusImg)
-                                .resizable()
-                                .interpolation(.high)
-                                .aspectRatio(contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                .shadow(color: Color.black.opacity(theme.isDark ? 0.35 : 0.14), radius: 2, y: 1)
-                                .padding(4)
-                        }
+                        FramePreview(path: capture.focusPath)
+                            .id(capture.capturedAt)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .padding(4)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 70)
@@ -745,12 +753,9 @@ private struct InstantReviewStrip: View {
                     ZStack(alignment: .bottomTrailing) {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .fill(theme.previewWell)
-                        if let thumbImg = vm.loadLocalImage(path: capture.thumbPath) {
-                            Image(nsImage: thumbImg)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        }
+                        FramePreview(path: capture.thumbPath)
+                            .id(capture.capturedAt)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(.white)
@@ -768,10 +773,20 @@ private struct InstantReviewStrip: View {
                 .help("整屏缩略图 · 点击查看大图 \(vm.shortcuts.spec(for: .toggleLoupe).displayString)")
             }
 
-            Text(telemetryText)
-                .font(.system(size: 10.5, design: capture.quality.warnings.isEmpty ? .monospaced : .default))
-                .foregroundStyle(capture.quality.warnings.isEmpty ? theme.textMuted : statusColor)
-                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(telemetryText)
+                    .font(.system(size: 10.5, design: capture.quality.warnings.isEmpty ? .monospaced : .default))
+                    .foregroundStyle(capture.quality.warnings.isEmpty ? theme.textMuted : statusColor)
+                    .lineLimit(1)
+                    .help(telemetryText)
+                Spacer(minLength: 0)
+                if let timing = vm.lastTiming, timing.capturedAt == capture.capturedAt {
+                    Text("\(timing.milliseconds) ms")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.textSecondary)
+                        .help("从触发拍摄到收到保存和质检结果的耗时")
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -782,6 +797,7 @@ private struct InstantReviewStrip: View {
 // MARK: - 4. Developer Checklist (Locale-Keyed, Scrollbar-Safe, Hover Actions)
 
 private struct TaskChecklistSection: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var vm: CaptureViewModel
     let theme: StudioTheme
 
@@ -829,6 +845,7 @@ private struct TaskChecklistSection: View {
             .padding(.trailing, 18)
             .padding(.vertical, 6)
 
+            let activeKey = vm.navigator.activeTask?.key
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
@@ -854,7 +871,7 @@ private struct TaskChecklistSection: View {
                                 TaskChecklistRow(
                                     theme: theme,
                                     task: task,
-                                    isActive: vm.navigator.activeTask?.key == task.key,
+                                    isActive: activeKey == task.key,
                                     isSkipped: vm.navigator.skippedKeys.contains(task.key),
                                     onSelect: { vm.navigator.select(key: task.key) },
                                     onPreview: { vm.openLoupe(for: task.key) },
@@ -870,8 +887,8 @@ private struct TaskChecklistSection: View {
                 }
                 .onChange(of: vm.navigator.activeKey) { _, newKey in
                     if let newKey {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            proxy.scrollTo("\(scopeID)/\(newKey)", anchor: .center)
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.10)) {
+                            proxy.scrollTo("\(scopeID)/\(newKey)")
                         }
                     }
                 }
@@ -995,7 +1012,7 @@ private struct BottomFooterBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if let banner = vm.statusBanner {
+            if let banner = vm.statusBanner, banner != vm.navigator.lastCapturedTask?.capture?.quality.warnings.first?.message {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(vm.statusBannerIsError ? theme.crimson : theme.accentText)
@@ -1012,6 +1029,7 @@ private struct BottomFooterBar: View {
                 if !vm.gitBranch.isEmpty {
                     Button {
                         vm.showGitPopover.toggle()
+                        if vm.showGitPopover { Task { await vm.syncHUDState(applyRemoteControl: false) } }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.triangle.branch")
@@ -1065,11 +1083,19 @@ private struct BottomFooterBar: View {
 
 struct LoupeInspectorView: View {
     @Bindable var vm: CaptureViewModel
+
+    var body: some View {
+        LoupeFrame(vm: vm)
+            .id(vm.navigator.lastCapturedTask?.capture?.capturedAt)
+    }
+}
+
+private struct LoupeFrame: View {
+    @Bindable var vm: CaptureViewModel
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var hoverPoint: (x: Int, y: Int)?
     @State private var hoverRGB: (r: Int, g: Int, b: Int)?
-    @State private var cachedBitmapPath: String = ""
     @State private var cachedBitmap: NSBitmapImageRep?
     @State private var copyFeedback: String?
 
@@ -1141,12 +1167,20 @@ struct LoupeInspectorView: View {
 
                 // 640x360 exact 0.5x canvas with live 1280x720 pixel sampling & optional crop drag
                 ZStack(alignment: .topLeading) {
-                    let displayPath = cropMode ? cap.rawPath : cap.loupePath
-                    if let img = vm.loadLocalImage(path: displayPath) ?? vm.loadLocalImage(path: cap.rawPath) {
-                        Image(nsImage: img)
+                    if let image = cachedBitmap?.cgImage {
+                        Image(decorative: image, scale: 1)
                             .resizable()
                             .interpolation(.high)
                             .frame(width: 640, height: 360)
+                        if !cropMode, task.box.count == 4 {
+                            Rectangle()
+                                .stroke(theme.emerald, lineWidth: 1.5)
+                                .shadow(color: .black.opacity(0.6), radius: 1)
+                                .frame(width: CGFloat(max(1, task.box[2] - task.box[0])) / 2,
+                                       height: CGFloat(max(1, task.box[3] - task.box[1])) / 2)
+                                .offset(x: CGFloat(task.box[0]) / 2, y: CGFloat(task.box[1]) / 2)
+                                .allowsHitTesting(false)
+                        }
                     }
 
                     // Live crosshair when inspecting coordinates
@@ -1183,13 +1217,17 @@ struct LoupeInspectorView: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(theme.hairlineStrong)
                 )
+                .task(id: cap.rawPath) {
+                    guard let image = await FrameDecoder.shared.decode(cap.rawPath), !Task.isCancelled else { return }
+                    cachedBitmap = NSBitmapImageRep(cgImage: image)
+                }
                 .onContinuousHover { phase in
                     switch phase {
                     case .active(let loc):
                         let gx = max(0, min(1279, Int((loc.x * 2.0).rounded())))
                         let gy = max(0, min(719, Int((loc.y * 2.0).rounded())))
                         hoverPoint = (gx, gy)
-                        hoverRGB = sampleRawRGB(rawPath: cap.rawPath, x: gx, y: gy)
+                        hoverRGB = sampleRawRGB(x: gx, y: gy)
                     case .ended:
                         hoverPoint = nil
                         hoverRGB = nil
@@ -1217,7 +1255,7 @@ struct LoupeInspectorView: View {
                                 let gx = max(0, min(1279, Int((value.location.x * 2.0).rounded())))
                                 let gy = max(0, min(719, Int((value.location.y * 2.0).rounded())))
                                 let copyRGB = NSEvent.modifierFlags.contains(.option)
-                                if copyRGB, let rgb = sampleRawRGB(rawPath: cap.rawPath, x: gx, y: gy) {
+                                if copyRGB, let rgb = sampleRawRGB(x: gx, y: gy) {
                                     let s = "(\(rgb.r), \(rgb.g), \(rgb.b))"
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(s, forType: .string)
@@ -1231,6 +1269,7 @@ struct LoupeInspectorView: View {
                             }
                         }
                 )
+                .allowsHitTesting(cachedBitmap != nil)
 
                 // Crop nudge bar when cropMode is active
                 if cropMode {
@@ -1245,11 +1284,11 @@ struct LoupeInspectorView: View {
                         Spacer()
                         Button("写入仓库") {
                             let ordered = [min(boxX1, boxX2), min(boxY1, boxY2), max(boxX1, boxX2), max(boxY1, boxY2)]
-                            Task { await vm.applyCropBox(key: task.key, box: ordered) }
+                            Task { await vm.applyCropBox(key: task.key, capturedAt: cap.capturedAt, box: ordered) }
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
-                        .disabled(abs(boxX2 - boxX1) < 4 || abs(boxY2 - boxY1) < 4)
+                        .disabled(cachedBitmap == nil || vm.isCapturing || abs(boxX2 - boxX1) < 4 || abs(boxY2 - boxY1) < 4)
                     }
                 } else {
                     HStack(spacing: 10) {
@@ -1262,7 +1301,7 @@ struct LoupeInspectorView: View {
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                                 .monospacedDigit()
                         } else {
-                            Text("\(cap.width)×\(cap.height) BGR · \(task.boxLabel)")
+                            Text("\(String(cap.width))×\(String(cap.height)) BGR · \(task.boxLabel)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(theme.textSecondary)
                         }
@@ -1295,13 +1334,7 @@ struct LoupeInspectorView: View {
         .foregroundStyle(theme.textPrimary)
     }
 
-    private func sampleRawRGB(rawPath: String, x: Int, y: Int) -> (r: Int, g: Int, b: Int)? {
-        if cachedBitmapPath != rawPath || cachedBitmap == nil {
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: rawPath)),
-                  let rep = NSBitmapImageRep(data: data) else { return nil }
-            cachedBitmapPath = rawPath
-            cachedBitmap = rep
-        }
+    private func sampleRawRGB(x: Int, y: Int) -> (r: Int, g: Int, b: Int)? {
         guard let rep = cachedBitmap, x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh,
               let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
         return (

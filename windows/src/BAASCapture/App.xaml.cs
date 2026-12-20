@@ -149,7 +149,7 @@ public partial class App : Application
         if (_loupeWindow is not null)
         {
             ApplyBackdropToWindow(_loupeWindow);
-            _loupeWindow.RefreshContent();
+            if (_loupeWindow.IsVisible) _loupeWindow.RefreshContent();
         }
 
         foreach (Window w in Windows)
@@ -184,7 +184,7 @@ public partial class App : Application
         if (_mainWindow.IsVisible)
         {
             _mainWindow.Hide();
-            _loupeWindow?.Hide();
+            _vm?.CloseLoupe();
         }
         else
         {

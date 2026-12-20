@@ -86,6 +86,30 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void RepeatedRetakeKeepsOtherFramesAndRevealsNonGap()
+    {
+        var nav = new SessionNavigator(new[] { SampleTask(1, "a", hasGap: false), SampleTask(2, "b") });
+        nav.RecordCapture(SampleCapture("b"));
+        nav.RecordCapture(SampleCapture("a"));
+        nav.GapsOnly = true;
+        Assert.Equal("a", nav.PrepareRetakeLast());
+        Assert.Null(nav.PrepareRetakeLast());
+        Assert.Equal("a", nav.ActiveTask?.Key);
+        Assert.True(nav.Tasks[1].IsCaptured);
+    }
+
+    [Fact]
+    public void DelayedCapturePreservesNewSelection()
+    {
+        var nav = new SessionNavigator(new[] { SampleTask(1, "a"), SampleTask(2, "b"), SampleTask(3, "c") });
+        nav.Select("c");
+        nav.RecordCapture(SampleCapture("a"));
+        Assert.Equal("c", nav.ActiveKey);
+        Assert.Equal("a", nav.LastCapturedTask?.Key);
+        Assert.Equal(1, nav.CapturedCount);
+    }
+
+    [Fact]
     public void ShortcutDefaultsAndConflictDetection()
     {
         var map = new ShortcutMap();
@@ -230,20 +254,22 @@ public sealed class CoreTests
             Assert.Single(discovered);
             Assert.Equal(EnvironmentSupport.NormalizePath(fakeRepo), discovered[0]);
 
+            // Keep Windows' drive-letter and folder case test. Other hosts use native absolute paths.
+            var root = OperatingSystem.IsWindows() ? @"C:\tmp" : tmpRoot;
+            string Entry(string name) => Path.Combine(root, name);
+            var adding = OperatingSystem.IsWindows() ? @"c:\tmp\A" : Entry("a");
             var updated = EnvironmentSupport.UpdateRecentRepos(
-                new[] { @"C:\tmp\b", @"C:\tmp\a", @"C:\tmp\c" },
-                @"c:\tmp\A",
-                limit: 3
+                new[] { Entry("b"), Entry("a"), Entry("c") }, adding, limit: 3
             );
             Assert.Equal(3, updated.Count);
-            Assert.Equal(@"c:\tmp\A", updated[0], ignoreCase: true);
+            Assert.Equal(adding, updated[0], ignoreCase: OperatingSystem.IsWindows());
+            Assert.Equal(Entry("b"), updated[1]);
+            Assert.Equal(Entry("c"), updated[2]);
 
             var capped = EnvironmentSupport.UpdateRecentRepos(
-                new[] { @"C:\tmp\1", @"C:\tmp\2", @"C:\tmp\3" },
-                @"C:\tmp\4",
-                limit: 3
+                new[] { Entry("1"), Entry("2"), Entry("3") }, Entry("4"), limit: 3
             );
-            Assert.Equal(new[] { @"C:\tmp\4", @"C:\tmp\1", @"C:\tmp\2" }, capped);
+            Assert.Equal(new[] { Entry("4"), Entry("1"), Entry("2") }, capped);
         }
         finally
         {

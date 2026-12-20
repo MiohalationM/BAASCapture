@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -23,16 +22,18 @@ public partial class LoupeWindow : Window
     private int _boxX2 = 100;
     private int _boxY2 = 40;
 
-    private string _cachedRawPath = "";
-    private byte[]? _cachedRawBgra;
-    private int _cachedRawWidth;
-    private int _cachedRawHeight;
+    private string? _displayedCapture;
+    private readonly byte[] _samplePixel = new byte[4];
     private string? _copyFeedback;
 
     public LoupeWindow(CaptureViewModel vm)
     {
         InitializeComponent();
         _vm = vm;
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible) FramePreview.Display(LoupeImage, null);
+        };
         _vm.OnLoupeContentUpdated += () =>
         {
             if (IsVisible)
@@ -62,7 +63,10 @@ public partial class LoupeWindow : Window
         {
             TitleText.Text = "大图检视";
             KeyText.Text = "";
-            LoupeImage.Source = null;
+            FramePreview.Display(LoupeImage, null);
+            _displayedCapture = null;
+            CropRectVisual.Visibility = Visibility.Collapsed;
+            TargetRect.Visibility = Visibility.Collapsed;
             EmptyStateText.Visibility = Visibility.Visible;
             InspectBar.Visibility = Visibility.Visible;
             CropBar.Visibility = Visibility.Collapsed;
@@ -75,14 +79,25 @@ public partial class LoupeWindow : Window
         TitleText.Text = $"#{task.Index} {task.Title}";
         KeyText.Text = task.Key;
 
-        var displayPath = _cropMode ? cap.RawPath : cap.LoupePath;
-        LoupeImage.Source = _vm.LoadLocalImage(displayPath) ?? _vm.LoadLocalImage(cap.RawPath);
-
-        if (_cachedRawPath != cap.RawPath)
+        if (_displayedCapture != cap.CapturedAt)
         {
-            LoadRawPixelBuffer(cap.RawPath);
+            _displayedCapture = cap.CapturedAt;
+            _cropMode = _isDraggingCrop = false;
+            _copyFeedback = null;
+            CrosshairV.Visibility = CrosshairH.Visibility = HoverReadoutStack.Visibility = Visibility.Collapsed;
+            IdleInfoText.Visibility = Visibility.Visible;
         }
 
+        FramePreview.Display(LoupeImage, cap.RawPath, cap.CapturedAt);
+        TargetRect.Visibility = Visibility.Collapsed;
+        if (!_cropMode && task.Box.Count == 4)
+        {
+            TargetRect.Visibility = Visibility.Visible;
+            Canvas.SetLeft(TargetRect, task.Box[0] / 2.0);
+            Canvas.SetTop(TargetRect, task.Box[1] / 2.0);
+            TargetRect.Width = Math.Max(1, task.Box[2] - task.Box[0]) / 2.0;
+            TargetRect.Height = Math.Max(1, task.Box[3] - task.Box[1]) / 2.0;
+        }
         UpdateCropToggleVisual();
         UpdateBars(task, cap);
     }
@@ -170,43 +185,15 @@ public partial class LoupeWindow : Window
         _suppressCoordEvents = false;
     }
 
-    private void LoadRawPixelBuffer(string rawPath)
-    {
-        _cachedRawPath = rawPath;
-        _cachedRawBgra = null;
-        _cachedRawWidth = 0;
-        _cachedRawHeight = 0;
-        if (string.IsNullOrEmpty(rawPath) || !File.Exists(rawPath)) return;
-
-        try
-        {
-            var bytes = File.ReadAllBytes(rawPath);
-            using var ms = new MemoryStream(bytes, writable: false);
-            var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            var frame = decoder.Frames[0];
-            var formatted = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
-            var w = formatted.PixelWidth;
-            var h = formatted.PixelHeight;
-            var stride = w * 4;
-            var pixels = new byte[stride * h];
-            formatted.CopyPixels(pixels, stride, 0);
-            _cachedRawWidth = w;
-            _cachedRawHeight = h;
-            _cachedRawBgra = pixels;
-        }
-        catch
-        {
-            // Ignore unreadable image
-        }
-    }
-
     private (byte R, byte G, byte B)? SampleRawRgb(int x, int y)
     {
-        if (_cachedRawBgra is null || x < 0 || y < 0 || x >= _cachedRawWidth || y >= _cachedRawHeight)
-            return null;
-        var offset = (y * _cachedRawWidth + x) * 4;
-        if (offset + 2 >= _cachedRawBgra.Length) return null;
-        return (_cachedRawBgra[offset + 2], _cachedRawBgra[offset + 1], _cachedRawBgra[offset]);
+        if (LoupeImage.Source is not BitmapSource frame ||
+            x < 0 || y < 0 || x >= frame.PixelWidth || y >= frame.PixelHeight) return null;
+        // Capture PNGs are 3-channel. Read only the requested pixel from the displayed bitmap.
+        frame.CopyPixels(new Int32Rect(x, y, 1, 1), _samplePixel, 4, 0);
+        return frame.Format == PixelFormats.Rgb24
+            ? (_samplePixel[0], _samplePixel[1], _samplePixel[2])
+            : (_samplePixel[2], _samplePixel[1], _samplePixel[0]);
     }
 
     private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -317,7 +304,7 @@ public partial class LoupeWindow : Window
         }
 
         var task = _vm.Navigator.LastCapturedTask;
-        if (task?.Capture is not { } cap) return;
+        if (task?.Capture is not { } cap || LoupeImage.Source is null) return;
 
         var gx = Math.Clamp((int)Math.Round(pos.X * 2.0), 0, 1279);
         var gy = Math.Clamp((int)Math.Round(pos.Y * 2.0), 0, 719);
@@ -376,7 +363,7 @@ public partial class LoupeWindow : Window
     private async void ApplyCropButton_Click(object sender, RoutedEventArgs e)
     {
         var task = _vm.Navigator.LastCapturedTask;
-        if (task is null) return;
+        if (task is null || _displayedCapture is null || LoupeImage.Source is null) return;
         var ordered = new[]
         {
             Math.Min(_boxX1, _boxX2),
@@ -384,6 +371,6 @@ public partial class LoupeWindow : Window
             Math.Max(_boxX1, _boxX2),
             Math.Max(_boxY1, _boxY2)
         };
-        await _vm.ApplyCropBoxAsync(task.Key, ordered);
+        await _vm.ApplyCropBoxAsync(task.Key, _displayedCapture, ordered);
     }
 }

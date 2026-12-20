@@ -113,18 +113,18 @@ enum SoundFeedback {
         "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Grab.aif"
     ]
 
-    private static let cachedShutterPath: String? = {
-        let fm = FileManager.default
-        return shutterPaths.first { fm.isReadableFile(atPath: $0) }
+    private static let shutter: NSSound? = {
+        if let path = shutterPaths.first(where: { FileManager.default.isReadableFile(atPath: $0) }),
+           let sound = NSSound(contentsOfFile: path, byReference: false) {
+            sound.volume = 0.85
+            return sound
+        }
+        return NSSound(named: NSSound.Name("Tink"))
     }()
 
     static func playShutter() {
-        if let path = cachedShutterPath, let sound = NSSound(contentsOfFile: path, byReference: true) {
-            sound.volume = 0.85
-            sound.play()
-            return
-        }
-        NSSound(named: NSSound.Name("Tink"))?.play()
+        if shutter?.isPlaying == true { shutter?.stop() }
+        shutter?.play()
     }
 
     static func playWarning() {

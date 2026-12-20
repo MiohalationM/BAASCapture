@@ -81,6 +81,26 @@ final class BAASCaptureCoreTests: XCTestCase {
         XCTAssertEqual(nav.capturedCount, 1)
     }
 
+    func testRepeatedRetakeKeepsOtherFramesAndRevealsNonGap() {
+        var nav = SessionNavigator(tasks: [sampleTask(1, "a", hasGap: false), sampleTask(2, "b")])
+        nav.recordCapture(sampleCapture("b"))
+        nav.recordCapture(sampleCapture("a"))
+        nav.gapsOnly = true
+        XCTAssertEqual(nav.prepareRetakeLast(), "a")
+        XCTAssertNil(nav.prepareRetakeLast())
+        XCTAssertEqual(nav.activeTask?.key, "a")
+        XCTAssertTrue(nav.tasks[1].isCaptured)
+    }
+
+    func testDelayedCapturePreservesNewSelection() {
+        var nav = SessionNavigator(tasks: [sampleTask(1, "a"), sampleTask(2, "b"), sampleTask(3, "c")])
+        nav.select(key: "c")
+        nav.recordCapture(sampleCapture("a"))
+        XCTAssertEqual(nav.activeKey, "c")
+        XCTAssertEqual(nav.lastCapturedTask?.key, "a")
+        XCTAssertEqual(nav.capturedCount, 1)
+    }
+
     func testShortcutDefaultsAndConflictDetection() {
         let map = ShortcutMap()
         XCTAssertEqual(map.spec(for: .capture).displayString, "⌥⇧S")
@@ -182,6 +202,18 @@ final class BAASCaptureCoreTests: XCTestCase {
         let pyCmd = EnvironmentSupport.buildPythonSetupCommand()
         XCTAssertTrue(pyCmd.contains("opencv-python-headless"))
         XCTAssertTrue(pyCmd.contains("BAASCapture/.venv"))
+    }
+
+    func testPythonPathPreservesVirtualEnvironmentSymlink() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bin = root.appendingPathComponent(".venv/bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let interpreter = bin.appendingPathComponent("python")
+        try fm.createSymbolicLink(atPath: interpreter.path, withDestinationPath: "/usr/bin/true")
+        let userPath = root.path + "/.venv/../.venv/bin/python"
+        XCTAssertEqual(EnvironmentSupport.pythonExecutablePath(userPath), interpreter.path)
     }
 
     func testRecentReposDedupAndValidRepoDiscovery() throws {

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import tempfile
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -26,12 +27,19 @@ def imwrite_unicode(path: str, img: np.ndarray, params: Optional[List[int]] = No
     ext = os.path.splitext(path)[1] or ".png"
     ok, encoded = cv2.imencode(ext, img, params or [])
     if not ok:
-        return False
+        raise OSError("Failed to encode image: %s" % path)
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(encoded.tobytes())
+    # Readers should see either the previous frame or the complete new one on retake.
+    tmp = tempfile.NamedTemporaryFile(dir=parent, delete=False)
+    try:
+        with tmp as f:
+            f.write(encoded)
+        os.replace(tmp.name, path)
+    except BaseException:
+        os.unlink(tmp.name)
+        raise
     return True
 
 
@@ -42,6 +50,7 @@ def evaluate_capture_quality(
     prev_small: Optional[np.ndarray] = None,
     ref_path: Optional[str] = None,
     prev_img: Optional[np.ndarray] = None,
+    small_cur: Optional[np.ndarray] = None,
 ) -> Dict[str, object]:
     """Run fast deterministic quality checks on a freshly captured 1280x720 BGR frame."""
     warnings: List[Dict[str, str]] = []
@@ -103,11 +112,12 @@ def evaluate_capture_quality(
         )
 
     dup_score = 0.0
-    small_cur = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
+    if small_cur is None:
+        small_cur = cv2.resize(img, (160, 90), interpolation=cv2.INTER_AREA)
     if prev_small is None and prev_img is not None and prev_img.shape == img.shape:
         prev_small = cv2.resize(prev_img, (160, 90), interpolation=cv2.INTER_AREA)
     if prev_small is not None and prev_small.shape == small_cur.shape:
-        mad = float(np.mean(np.abs(small_cur.astype(np.float32) - prev_small.astype(np.float32))))
+        mad = float(np.mean(cv2.absdiff(small_cur, prev_small)))
         dup_score = max(0.0, 1.0 - mad / 255.0)
         if mad < 1.2:
             warnings.append(
@@ -133,6 +143,14 @@ def evaluate_capture_quality(
     }
 
 
+def preview_paths(preview_dir: str, key: str) -> Dict[str, str]:
+    return {
+        "focusPath": os.path.join(preview_dir, key + "_focus.png"),
+        "thumbPath": os.path.join(preview_dir, key + "_thumb.png"),
+        "loupePath": os.path.join(preview_dir, key + "_loupe.png"),
+    }
+
+
 def render_preview_artifacts(
     img: np.ndarray,
     box: Tuple[int, int, int, int],
@@ -140,7 +158,7 @@ def render_preview_artifacts(
     key: str,
     render_loupe: bool = False,
 ) -> Dict[str, str]:
-    """Generate fast preview thumbnails synchronously; loupe is rendered on-demand to keep capture <150ms."""
+    """Generate lossless thumbnails synchronously. Use the PNG encoder's fast defaults."""
     os.makedirs(preview_dir, exist_ok=True)
     h, w = img.shape[:2]
     x1, y1, x2, y2 = box
@@ -157,24 +175,16 @@ def render_preview_artifacts(
     fy2 = min(h, y2 + pad_y)
     focus = img[fy1:fy2, fx1:fx2].copy()
     cv2.rectangle(focus, (x1 - fx1, y1 - fy1), (x2 - fx1 - 1, y2 - fy1 - 1), (250, 185, 18), 1)
-    focus_path = os.path.join(preview_dir, key + "_focus.png")
-    imwrite_unicode(focus_path, focus, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    paths = preview_paths(preview_dir, key)
+    imwrite_unicode(paths["focusPath"], focus)
 
     # 2. Full thumbnail (320x180 for Retina display) — draw rectangle AFTER downscale to avoid copying full 1280x720!
     thumb = cv2.resize(img, (320, 180), interpolation=cv2.INTER_AREA)
     cv2.rectangle(thumb, (x1 // 4, y1 // 4), (x2 // 4, y2 // 4), (94, 214, 52), 2)
-    thumb_path = os.path.join(preview_dir, key + "_thumb.png")
-    imwrite_unicode(thumb_path, thumb, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-
-    loupe_path = os.path.join(preview_dir, key + "_loupe.png")
+    imwrite_unicode(paths["thumbPath"], thumb)
     if render_loupe:
-        render_loupe_from_array(img, box, loupe_path, key)
-
-    return {
-        "focusPath": focus_path,
-        "thumbPath": thumb_path,
-        "loupePath": loupe_path,
-    }
+        render_loupe_from_array(img, box, paths["loupePath"], key)
+    return paths
 
 
 def render_loupe_from_array(
