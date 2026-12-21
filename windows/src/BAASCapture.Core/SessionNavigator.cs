@@ -53,7 +53,8 @@ public sealed class SessionNavigator
 
     public int TotalCount => VisibleTasks.Count;
 
-    public bool IsAllCaptured => TotalCount > 0 && CapturedCount == TotalCount;
+    public bool IsAllCaptured => TotalCount > 0 && VisibleTasks.All(t =>
+        t.Capture is { } capture && !capture.Quality.IsError);
 
     public void EnsureValidActiveKey()
     {

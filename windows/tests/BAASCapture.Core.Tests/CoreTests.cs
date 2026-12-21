@@ -136,6 +136,7 @@ public sealed class CoreTests
         Assert.Equal("a", nav.ActiveKey);
         Assert.Equal("a", nav.LastCapturedKey);
         Assert.Equal(1, nav.CapturedCount);
+        Assert.False(nav.IsAllCaptured);
     }
 
     [Fact]

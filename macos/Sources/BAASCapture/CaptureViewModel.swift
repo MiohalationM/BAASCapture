@@ -890,6 +890,7 @@ final class CaptureViewModel {
             lastTiming = (cap.capturedAt, Int(elapsed / .milliseconds(1)))
             requestID += 1
             navigator.recordCapture(cap)
+            let shouldAutoVerify = navigator.isAllCaptured
             captureResult = cap.quality.isError ? .failed : (cap.quality.isWarning ? .warning : .saved)
             captureFlashToken += 1
 
@@ -901,6 +902,14 @@ final class CaptureViewModel {
             } else {
                 statusBanner = nil
                 statusBannerIsError = false
+            }
+
+            if shouldAutoVerify {
+                showBanner("已完成全部任务，正在自动校验", isError: false)
+                Task { @MainActor [weak self] in
+                    await Task.yield()
+                    await self?.runVerify()
+                }
             }
         } catch {
             guard requested == scope, self.client === client else { return }
@@ -972,7 +981,7 @@ final class CaptureViewModel {
     }
 
     func runVerify() async {
-        guard let client else { return }
+        guard let client, !isVerifying else { return }
         isVerifying = true
         defer { isVerifying = false }
         do {

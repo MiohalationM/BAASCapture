@@ -49,7 +49,10 @@ public struct SessionNavigator: Sendable, Equatable {
     }
 
     public var isAllCaptured: Bool {
-        totalCount > 0 && capturedCount == totalCount
+        totalCount > 0 && visibleTasks.allSatisfy { task in
+            guard let capture = task.capture else { return false }
+            return !capture.quality.isError
+        }
     }
 
     public mutating func ensureValidActiveKey() {

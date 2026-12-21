@@ -128,6 +128,7 @@ final class BAASCaptureCoreTests: XCTestCase {
         XCTAssertEqual(nav.activeKey, "a")
         XCTAssertEqual(nav.lastCapturedKey, "a")
         XCTAssertEqual(nav.capturedCount, 1)
+        XCTAssertFalse(nav.isAllCaptured)
     }
 
     func testShortcutDefaultsAndConflictDetection() {

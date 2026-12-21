@@ -1244,6 +1244,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         var client = _client;
         var requested = Scope;
         var task = Navigator.ActiveTask;
+        var shouldAutoVerify = false;
         if (task is null)
         {
             ShowBanner("无待拍项", isError: false);
@@ -1275,6 +1276,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             LastTiming = (cap.CapturedAt, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             _requestId++;
             Navigator.RecordCapture(cap);
+            shouldAutoVerify = Navigator.IsAllCaptured;
             OnCaptureFlash?.Invoke(cap.Quality.IsError ? CaptureResult.Failed
                 : cap.Quality.IsWarning ? CaptureResult.Warning : CaptureResult.Saved);
             NotifyNavigatorChanged();
@@ -1305,6 +1307,11 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         finally
         {
             IsCapturing = false;
+            if (shouldAutoVerify)
+            {
+                ShowBanner("已完成全部任务，正在自动校验", isError: false);
+                _ = RunVerifyAsync();
+            }
         }
     }
 
