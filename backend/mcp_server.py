@@ -21,6 +21,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import baas_scanner  # noqa: E402
+import automation  # noqa: E402
 import image_ops  # noqa: E402
 import server as capture_server  # noqa: E402
 
@@ -186,6 +187,27 @@ TOOLS: List[Dict[str, Any]] = [
                 },
             },
             "required": ["locale", "module"],
+        },
+    },
+    {
+        "name": "baas_run_capture_program",
+        "description": "Run a bounded capture program that composes tap, swipe, wait, and screenshot actions. Dry-run is the default. Real device input requires confirmInput=true and dryRun=false.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+                "serial": {"type": "string", "description": "Selected ADB serial, such as 127.0.0.1:16384."},
+                "locale": {"type": "string"},
+                "module": {"type": "string"},
+                "dryRun": {"type": "boolean", "default": True},
+                "confirmInput": {"type": "boolean", "default": False, "description": "Explicitly arm tap and swipe actions."},
+                "maxSteps": {"type": "integer", "default": 64, "maximum": 64},
+                "steps": {
+                    "type": "array",
+                    "description": "Typed steps using action tap, swipe, wait, or capture. Coordinates use the 1280x720 capture space.",
+                },
+            },
+            "required": ["serial", "locale", "module", "steps"],
         },
     },
 ]
@@ -357,6 +379,20 @@ class MCPDispatcher:
                 repo_root=repo, locale=locale, module_id=module, raw_dir=raw_dir
             )
             return {"applied": applied, "verification": report}
+
+        if name == "baas_run_capture_program":
+            repo = self._repo(args)
+            return automation.run_capture_program(
+                repo=repo,
+                sessions_root=self.store.sessions_root,
+                serial=str(args["serial"]),
+                locale=str(args["locale"]),
+                module=str(args["module"]),
+                steps=args.get("steps"),
+                dry_run=bool(args.get("dryRun", True)),
+                confirm_input=bool(args.get("confirmInput", False)),
+                max_steps=int(args.get("maxSteps", automation.MAX_STEPS)),
+            )
 
         raise ValueError("Unknown tool: %s" % name)
 

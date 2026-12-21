@@ -33,3 +33,8 @@ Prints `READY http://127.0.0.1:<port>` on stdout once listening.
 | `POST` | `/crop/suggest` / `/crop/apply` | Suggest pixel-tight 1–2px crop boxes or write lossless 3-ch PNG + atomically sync `x_y_range/*.py`. Apply accepts the same optional `capturedAt` guard |
 | `POST` | `/verify` | Run BAAS real `core.position.init_image_data` + `core.image.compare_image` positive/negative cross-check and generate PR Markdown report |
 | `GET` | `/image?path=...` | Serve allowlisted PNGs inside sessions or BAAS `src/images/` |
+
+The stdio MCP server also exposes `baas_run_capture_program` for a bounded
+workflow of `tap`, `swipe`, `wait`, and `capture` actions. It defaults to a
+dry-run. Real device input requires both `dryRun=false` and
+`confirmInput=true`. Coordinates are validated in the 1280×720 capture space.

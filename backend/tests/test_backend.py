@@ -15,6 +15,7 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import adb_manager  # noqa: E402
+import automation  # noqa: E402
 import baas_scanner  # noqa: E402
 import image_ops  # noqa: E402
 import mcp_server  # noqa: E402
@@ -48,6 +49,40 @@ class _FakeAdbSocket:
 
 
 class BackendTests(unittest.TestCase):
+    def test_capture_program_is_bounded_and_dry_run_by_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            xy_dir = os.path.join(repo, "src", "images", "JP", "x_y_range")
+            os.makedirs(xy_dir)
+            with open(os.path.join(xy_dir, "demo.py"), "w", encoding="utf-8") as f:
+                f.write('prefix = "demo"\npath = "demo"\nx_y_range = {"menu": (10, 10, 100, 40)}\n')
+            steps = [
+                {"action": "tap", "x": 400, "y": 300},
+                {"action": "wait", "ms": 50},
+                {"action": "capture", "key": "menu"},
+            ]
+            result = automation.run_capture_program(
+                repo=repo,
+                sessions_root=os.path.join(tmp, "sessions"),
+                serial="127.0.0.1:16384",
+                locale="JP",
+                module="demo",
+                steps=steps,
+            )
+            self.assertTrue(result["dryRun"])
+            self.assertFalse(result["steps"][0]["executed"])
+            self.assertFalse(result["steps"][2]["executed"])
+            with self.assertRaises(automation.AutomationError):
+                automation.run_capture_program(
+                    repo=repo,
+                    sessions_root=os.path.join(tmp, "sessions"),
+                    serial="127.0.0.1:16384",
+                    locale="JP",
+                    module="demo",
+                    steps=steps,
+                    dry_run=False,
+                )
+
     def test_local_adb_smart_socket_reads_fragmented_status_and_raw_frame(self):
         # 2x1 RGBA frame with a 16-byte screencap header, returned in small pieces.
         raw = struct.pack("<IIII", 2, 1, 1, 0) + bytes((10, 20, 30, 255, 40, 50, 60, 255))
@@ -183,6 +218,7 @@ class BackendTests(unittest.TestCase):
             tool_names = [t["name"] for t in list_resp["result"]["tools"]]
             self.assertIn("baas_push_capture_plan", tool_names)
             self.assertIn("baas_suggest_crop", tool_names)
+            self.assertIn("baas_run_capture_program", tool_names)
 
             push_resp = disp.handle_request(
                 {
