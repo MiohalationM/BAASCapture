@@ -104,6 +104,14 @@ public sealed class SessionNavigator
         // Respect manual navigation while the device was capturing.
         if (ActiveKey != record.Key) return;
 
+        // A failed quality check needs an immediate retake. Keep the task focused
+        // instead of silently advancing past a frame that cannot be used.
+        if (record.Quality.IsError)
+        {
+            ActiveKey = record.Key;
+            return;
+        }
+
         var list = VisibleTasks;
         var curPos = -1;
         for (var i = 0; i < list.Count; i++)

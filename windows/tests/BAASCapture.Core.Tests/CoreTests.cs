@@ -49,6 +49,25 @@ public sealed class CoreTests
         )
     );
 
+    private static CaptureRecord FailedCapture(string key) => new(
+        Key: key,
+        CapturedAt: "2026-12-18T00:00:00Z",
+        RawPath: $@"C:\tmp\raw\{key}.png",
+        FocusPath: $@"C:\tmp\preview\{key}_focus.png",
+        ThumbPath: $@"C:\tmp\preview\{key}_thumb.png",
+        LoupePath: $@"C:\tmp\preview\{key}_loupe.png",
+        Width: 1280,
+        Height: 720,
+        Channels: 3,
+        Quality: new QualityReport(
+            Status: "error",
+            RoiMeanLuma: 0,
+            RoiContrast: 0,
+            DuplicateScore: 0,
+            Warnings: new List<QualityWarning>()
+        )
+    );
+
     [Fact]
     public void NavigatorAutoAdvanceSkipAndRetake()
     {
@@ -106,6 +125,16 @@ public sealed class CoreTests
         nav.RecordCapture(SampleCapture("a"));
         Assert.Equal("c", nav.ActiveKey);
         Assert.Equal("a", nav.LastCapturedTask?.Key);
+        Assert.Equal(1, nav.CapturedCount);
+    }
+
+    [Fact]
+    public void QualityErrorKeepsTaskFocusedForRetake()
+    {
+        var nav = new SessionNavigator(new[] { SampleTask(1, "a"), SampleTask(2, "b") });
+        nav.RecordCapture(FailedCapture("a"));
+        Assert.Equal("a", nav.ActiveKey);
+        Assert.Equal("a", nav.LastCapturedKey);
         Assert.Equal(1, nav.CapturedCount);
     }
 

@@ -36,6 +36,7 @@
 | **原生薄壳 · 零抢焦点** | macOS 原生 SwiftUI `NSPanel` + Carbon 全局热键（免辅助功能权限）；Windows 11 原生 .NET 8 WPF + DWM Mica / Acrylic + `WS_EX_NOACTIVATE` + Win32 `RegisterHotKey`。点击与热键不抢模拟器焦点。 |
 | **极速冷启动 · 零残留** | 懒加载 OpenCV + 后台预热 + 26 字节 PNG `IHDR` 快速读头，首屏渲染 `~70ms`；内置 `--parent-pid` 看门狗 / Windows Job Object，壳层退出时后端自动清理。 |
 | **真正无损 `1280×720` BGR** | 优先走未压缩 `adb exec-out screencap` 原始帧缓冲（异常自动回退 `screencap -p`），无损 PNG 落盘后显示拍摄耗时；自动校验分辨率、`pointer_location=0`、暗幕遮罩与重复帧。 |
+| **采集流程自动收敛** | 启动后自动探测恢复的 ADB 设备，发现指针坐标层会自动关闭；拍摄成功后自动前进，质检错误停留在当前项等待重拍，避免把无效帧带进下一步。 |
 | **5 服实时 AST 审计** | 直接解析本地 `src/images/*/x_y_range/*.py`（零代码执行），标出 `CN` / `JP` / `Global_en-us` / `Global_zh-tw` / `Global_ko-kr` 缺失、尺寸偏差与下划线命名违规，点击直达拍摄。 |
 | **大图检视 · 吸色与离线裁剪** | 展开 `640×360` 检视窗即支持 `1280×720` 十字准星与原始像素 `RGB` 吸色（单击复制坐标，`⌥/Alt+单击` 复制 RGB），内置拖拽微调裁剪框可直接落盘并原子同步 `x_y_range/*.py`。 |
 | **零硬编码 · 跨环境自动发现** | 拖拽任意 `blue_archive_auto_script` 仓库或 Git worktree 即可切换；自动探测仓库 `.venv` / Conda / pyenv / Homebrew Python 与跨平台 `adb`（PATH / Android SDK / MuMu / 雷电 / 蓝叠 / 夜神）。 |

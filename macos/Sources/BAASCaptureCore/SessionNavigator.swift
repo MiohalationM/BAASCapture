@@ -85,6 +85,13 @@ public struct SessionNavigator: Sendable, Equatable {
         // A selection made while waiting for the device takes precedence over auto-advance.
         guard activeKey == record.key else { return }
 
+        // A failed quality check needs an immediate retake. Keep the task focused
+        // instead of silently advancing past a frame that cannot be used.
+        if record.quality.isError {
+            activeKey = record.key
+            return
+        }
+
         // Advance to the next uncaptured, non-skipped task in visible order
         let list = visibleTasks
         if let curPos = list.firstIndex(where: { $0.key == record.key }) {

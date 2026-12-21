@@ -49,6 +49,27 @@ final class BAASCaptureCoreTests: XCTestCase {
         )
     }
 
+    private func failedCapture(_ key: String) -> CaptureRecord {
+        CaptureRecord(
+            key: key,
+            capturedAt: "2026-12-18T00:00:00Z",
+            rawPath: "/tmp/raw/\(key).png",
+            focusPath: "/tmp/preview/\(key)_focus.png",
+            thumbPath: "/tmp/preview/\(key)_thumb.png",
+            loupePath: "/tmp/preview/\(key)_loupe.png",
+            width: 1280,
+            height: 720,
+            channels: 3,
+            quality: QualityReport(
+                status: "error",
+                roiMeanLuma: 0,
+                roiContrast: 0,
+                duplicateScore: 0,
+                warnings: []
+            )
+        )
+    }
+
     func testNavigatorAutoAdvanceSkipAndRetake() {
         var nav = SessionNavigator(tasks: [
             sampleTask(1, "menu"),
@@ -98,6 +119,14 @@ final class BAASCaptureCoreTests: XCTestCase {
         nav.recordCapture(sampleCapture("a"))
         XCTAssertEqual(nav.activeKey, "c")
         XCTAssertEqual(nav.lastCapturedTask?.key, "a")
+        XCTAssertEqual(nav.capturedCount, 1)
+    }
+
+    func testQualityErrorKeepsTaskFocusedForRetake() {
+        var nav = SessionNavigator(tasks: [sampleTask(1, "a"), sampleTask(2, "b")])
+        nav.recordCapture(failedCapture("a"))
+        XCTAssertEqual(nav.activeKey, "a")
+        XCTAssertEqual(nav.lastCapturedKey, "a")
         XCTAssertEqual(nav.capturedCount, 1)
     }
 

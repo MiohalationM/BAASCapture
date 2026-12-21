@@ -90,6 +90,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     private bool _isEditingFrame;
     private bool _pollingHud;
     private int _requestId;
+    private DateTimeOffset _lastAutoDeviceProbe = DateTimeOffset.MinValue;
 
     // Persistent settings
     private string _repoRoot = "";
@@ -790,7 +791,18 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     {
         _healthTimer?.Stop();
         _healthTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
-        _healthTimer.Tick += async (_, _) => await RefreshDeviceHealthAsync();
+        _healthTimer.Tick += async (_, _) =>
+        {
+            // Re-probe when a saved emulator was started after BAAS Capture.
+            // A connected device keeps the cheap health-only path.
+            if (DeviceHealth.Connected)
+                await RefreshDeviceHealthAsync();
+            else if (DateTimeOffset.UtcNow - _lastAutoDeviceProbe >= TimeSpan.FromSeconds(30))
+            {
+                _lastAutoDeviceProbe = DateTimeOffset.UtcNow;
+                await RefreshDevicesAsync(probeLocal: true);
+            }
+        };
         _healthTimer.Start();
 
         _hudSyncTimer?.Stop();
@@ -923,6 +935,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public async Task RefreshDevicesAsync(bool probeLocal)
     {
         if (_client is null) return;
+        if (probeLocal) _lastAutoDeviceProbe = DateTimeOffset.UtcNow;
         IsScanningDevices = true;
         try
         {
@@ -940,6 +953,12 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 }
             }
             await RefreshDeviceHealthAsync();
+            if (DeviceHealth.Connected && !DeviceHealth.PointerLocationOff)
+            {
+                // Pointer coordinates obscure the captured frame. The app already
+                // exposes this repair explicitly, so apply it once automatically.
+                await FixPointerLocationAsync();
+            }
         }
         catch (Exception ex)
         {

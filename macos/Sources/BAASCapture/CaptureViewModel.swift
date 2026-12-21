@@ -81,6 +81,7 @@ final class CaptureViewModel {
     private var hudSyncTimer: Timer?
     private var lastSeenControlSeq: Int?
     private var lastSeenPlansMtime: Double = 0
+    private var lastAutoDeviceProbe = Date.distantPast
     private var scope: [String] { [repoRoot, selectedLocale, selectedModule] }
     private var loadedScope: [String] = []
     private var requestID = 0
@@ -666,13 +667,22 @@ final class CaptureViewModel {
         // Lightweight 15s idle poll (single-shell wm size + pointer_location, zero dumpsys wakeups)
         healthTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.refreshDeviceHealth()
+                guard let self else { return }
+                // Re-probe when a saved emulator was started after BAAS Capture.
+                // A connected device keeps the cheap health-only path.
+                if self.deviceHealth.connected {
+                    await self.refreshDeviceHealth()
+                } else if Date().timeIntervalSince(self.lastAutoDeviceProbe) >= 30 {
+                    self.lastAutoDeviceProbe = Date()
+                    await self.refreshDevices(probeLocal: true)
+                }
             }
         }
     }
 
     func refreshDevices(probeLocal: Bool) async {
         guard let client else { return }
+        if probeLocal { lastAutoDeviceProbe = Date() }
         isScanningDevices = true
         defer { isScanningDevices = false }
         do {
@@ -687,6 +697,11 @@ final class CaptureViewModel {
                 }
             }
             await refreshDeviceHealth()
+            if deviceHealth.connected && !deviceHealth.pointerLocationOff {
+                // Pointer coordinates obscure the captured frame. The app already
+                // exposes this repair explicitly, so apply it once automatically.
+                await fixPointerLocation()
+            }
         } catch {
             showBanner(error.localizedDescription, isError: true)
         }
