@@ -1,9 +1,11 @@
 """Unit tests for the shared BAAS Capture Python backend."""
 
 import os
+import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -19,7 +21,56 @@ import mcp_server  # noqa: E402
 import server  # noqa: E402
 
 
+class _FakeAdbSocket:
+    def __init__(self, payload):
+        self.payload = bytearray(payload)
+        self.sent = []
+        self.timeout = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def settimeout(self, value):
+        self.timeout = value
+
+    def sendall(self, value):
+        self.sent.append(bytes(value))
+
+    def recv(self, size):
+        if not self.payload:
+            return b""
+        part = self.payload[:size]
+        del self.payload[:size]
+        return bytes(part)
+
+
 class BackendTests(unittest.TestCase):
+    def test_local_adb_smart_socket_reads_fragmented_status_and_raw_frame(self):
+        # 2x1 RGBA frame with a 16-byte screencap header, returned in small pieces.
+        raw = struct.pack("<IIII", 2, 1, 1, 0) + bytes((10, 20, 30, 255, 40, 50, 60, 255))
+        fake = _FakeAdbSocket(b"O" + b"KAY" + b"OK" + b"AY" + raw)
+        with patch.object(adb_manager.socket, "create_connection", return_value=fake), \
+                patch.object(adb_manager, "_run", side_effect=AssertionError("CLI fallback")):
+            frame = adb_manager.capture_lossless_bgr("127.0.0.1:16384")
+        self.assertEqual(frame.shape, (1, 2, 3))
+        self.assertEqual(frame[0, 0].tolist(), [30, 20, 10])
+        self.assertEqual(frame[0, 1].tolist(), [60, 50, 40])
+        self.assertEqual(
+            fake.sent,
+            [b"001ehost:transport:127.0.0.1:16384", b"000eexec:screencap"],
+        )
+
+    def test_local_adb_smart_socket_respects_configuration_overrides(self):
+        with patch.object(adb_manager.socket, "create_connection") as create, \
+                patch.object(adb_manager, "_run", return_value=(1, b"", "failed")):
+            with patch.dict(os.environ, {"ANDROID_ADB_SERVER_PORT": "5038"}, clear=False):
+                with self.assertRaises(RuntimeError):
+                    adb_manager.capture_lossless_bgr("127.0.0.1:16384")
+        create.assert_not_called()
+
     def test_parse_wm_size_override_and_physical(self):
         self.assertEqual(adb_manager.parse_wm_size("Physical size: 720x1280\n"), (720, 1280))
         self.assertEqual(

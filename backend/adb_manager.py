@@ -407,11 +407,110 @@ def decode_raw_screencap(raw_bytes: bytes) -> Optional[Any]:
     return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
 
 
+_ADB_SMART_SOCKET_HOST = "127.0.0.1"
+_ADB_SMART_SOCKET_PORT = 5037
+_MAX_RAW_SCREENSHOT_BYTES = 64 * 1024 * 1024
+
+
+def _local_adb_socket_allowed(serial: str) -> bool:
+    """Use the smart socket only for the default local ADB server configuration."""
+    if not serial or ":" not in serial:
+        return False
+    host, _port = serial.rsplit(":", 1)
+    if host not in ("127.0.0.1", "localhost"):
+        return False
+    # Explicit ADB routing must continue through the user's configured adb CLI.
+    if get_custom_adb_path() or os.environ.get("BAAS_CAPTURE_ADB", "").strip():
+        return False
+    for name in (
+        "ADB_SERVER_SOCKET",
+        "ANDROID_ADB_SERVER_ADDRESS",
+        "ANDROID_ADB_SERVER_PORT",
+        "ADB_SERVER_PORT",
+    ):
+        if os.environ.get(name, "").strip():
+            return False
+    return True
+
+
+def _adb_smart_request(sock: socket.socket, service: str) -> None:
+    payload = service.encode("utf-8")
+    sock.sendall(("%04x" % len(payload)).encode("ascii") + payload)
+
+
+def _adb_smart_status(sock: socket.socket) -> None:
+    status = bytearray()
+    while len(status) < 4:
+        part = sock.recv(4 - len(status))
+        if not part:
+            raise RuntimeError("ADB server closed before status")
+        status.extend(part)
+    if bytes(status) == b"OKAY":
+        return
+    if bytes(status) != b"FAIL":
+        raise RuntimeError("Unexpected ADB server status")
+    length = bytearray()
+    while len(length) < 4:
+        part = sock.recv(4 - len(length))
+        if not part:
+            raise RuntimeError("ADB server closed while reading failure")
+        length.extend(part)
+    try:
+        size = int(bytes(length), 16)
+    except ValueError as exc:
+        raise RuntimeError("Invalid ADB failure length") from exc
+    message = bytearray()
+    while len(message) < size:
+        part = sock.recv(min(65536, size - len(message)))
+        if not part:
+            break
+        message.extend(part)
+    raise RuntimeError(bytes(message).decode("utf-8", errors="replace") or "ADB request failed")
+
+
+def _capture_raw_via_local_adb_server(serial: str, timeout: float = 6.0) -> Optional[bytes]:
+    """Request raw screencap through the local ADB server smart socket.
+
+    A fresh connection is intentional. It avoids keeping an emulator shell alive
+    and leaves the existing CLI path available for USB and custom ADB setups.
+    """
+    if not _local_adb_socket_allowed(serial):
+        return None
+    try:
+        with socket.create_connection(
+            (_ADB_SMART_SOCKET_HOST, _ADB_SMART_SOCKET_PORT), timeout=timeout
+        ) as sock:
+            sock.settimeout(timeout)
+            _adb_smart_request(sock, "host:transport:%s" % serial)
+            _adb_smart_status(sock)
+            _adb_smart_request(sock, "exec:screencap")
+            _adb_smart_status(sock)
+            chunks = []
+            total = 0
+            while True:
+                chunk = sock.recv(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_RAW_SCREENSHOT_BYTES:
+                    raise RuntimeError("ADB screenshot exceeds size limit")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except (OSError, RuntimeError):
+        return None
+
+
 def capture_lossless_bgr(serial: str) -> Any:
     """Capture a lossless 3-channel BGR frame (fast raw framebuffer first, PNG fallback)."""
     adb = find_adb_binary()
 
     # Fast path: uncompressed raw framebuffer skips slow Android-side PNG zlib compression (~3-4x faster)
+    raw_bytes = _capture_raw_via_local_adb_server(serial)
+    if raw_bytes is not None:
+        decoded = decode_raw_screencap(raw_bytes)
+        if decoded is not None:
+            return decoded
+
     rc, raw_bytes, _ = _run([adb, "-s", serial, "exec-out", "screencap"], timeout=6.0, binary=True)
     if rc == 0 and raw_bytes:
         decoded = decode_raw_screencap(raw_bytes)
