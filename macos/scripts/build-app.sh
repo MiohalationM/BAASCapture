@@ -37,7 +37,7 @@ if [ -f "$MACOS_DIR/Resources/AppIcon.icns" ]; then
 fi
 
 # Copy shared cross-platform Python backend & stdio MCP server
-for f in server.py mcp_server.py automation.py adb_manager.py baas_scanner.py image_ops.py guides.json; do
+for f in server.py mcp_server.py capture_bridge.py adb_manager.py baas_scanner.py image_ops.py guides.json; do
   cp "$ROOT_DIR/backend/$f" "$APP_BUNDLE/Contents/Resources/backend/$f"
 done
 

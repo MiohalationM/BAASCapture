@@ -77,7 +77,7 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 # Bundle shared cross-platform Python backend & stdio MCP server
 $BackendOut = Join-Path $AppDir "backend"
 New-Item -ItemType Directory -Force -Path $BackendOut | Out-Null
-foreach ($f in @("server.py", "mcp_server.py", "automation.py", "adb_manager.py", "baas_scanner.py", "image_ops.py", "guides.json")) {
+foreach ($f in @("server.py", "mcp_server.py", "capture_bridge.py", "adb_manager.py", "baas_scanner.py", "image_ops.py", "guides.json")) {
     Copy-Item (Join-Path $RootDir "backend\$f") (Join-Path $BackendOut $f) -Force
 }
 

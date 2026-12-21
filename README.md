@@ -98,7 +98,7 @@ flowchart LR
   - 点击 **复制 MCP JSON** 或 **Claude CLI**，粘贴到你的 AI 客户端配置中。配置**不绑定 `--repo`**，一次接入即可在多个 fork / worktree 间复用（工具调用时可显式传 `repo`，省略时自动跟随 HUD 当前打开的仓库）。
   - 点击 **复制 Skill** 或 **Skill 目录**，将内置的 [skills/baas-capture/SKILL.md](skills/baas-capture/SKILL.md) 安装到你的 Agent 环境。
 - 拍完一组图后，点底栏 **提示词** 复制附带当前仓库、分支与原图目录的指令发给 AI，即可自动完成审图、紧裁、真实 `compare_image` 校验与 PR 草稿整理。
-- 需要编排点击与采集时，可通过 MCP 的 `baas_run_capture_program` 运行受控步骤。默认演练，确认后才会向设备发送触控。详见[自动化与 PTC 方向](docs/automation-ptc.md)。
+- 需要自动采集时，可通过 MCP 的 `baas_prepare_capture_script` 获取脚本 brief 和暂存目录，再由目标仓库脚本导航并调用 `baas_import_capture_frames` 导入复核。详见[脚本采集与 PTC 方向](docs/automation-ptc.md)。
 
 <details>
 <summary><b>展开查看便携 MCP 配置示例与 12 个工具清单</b></summary>

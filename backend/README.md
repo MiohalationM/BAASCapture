@@ -34,7 +34,8 @@ Prints `READY http://127.0.0.1:<port>` on stdout once listening.
 | `POST` | `/verify` | Run BAAS real `core.position.init_image_data` + `core.image.compare_image` positive/negative cross-check and generate PR Markdown report |
 | `GET` | `/image?path=...` | Serve allowlisted PNGs inside sessions or BAAS `src/images/` |
 
-The stdio MCP server also exposes `baas_run_capture_program` for a bounded
-workflow of `tap`, `swipe`, `wait`, and `capture` actions. It defaults to a
-dry-run. Real device input requires both `dryRun=false` and
-`confirmInput=true`. Coordinates are validated in the 1280×720 capture space.
+The stdio MCP server also exposes `baas_prepare_capture_script` and
+`baas_import_capture_frames`. The first returns pending keys and a staging
+directory for a script written in the target BAAS repository. The second
+imports only staged 1280x720 BGR PNGs and runs the normal quality checks. Device
+navigation stays inside the target project's existing script primitives.
