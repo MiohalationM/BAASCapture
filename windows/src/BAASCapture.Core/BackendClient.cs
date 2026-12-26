@@ -184,6 +184,119 @@ public sealed class BackendClient : IDisposable
         CancellationToken ct = default) =>
         PostAsync<VerifyReport>("verify", new { repo = repoRoot, locale, module }, ct);
 
+    // MARK: - Battle MCAP Recorder Endpoints
+
+    public Task<BattleStateResponse> BattleStateAsync(string repoRoot, CancellationToken ct = default) =>
+        GetAsync<BattleStateResponse>(
+            "battle/state",
+            new Dictionary<string, string> { ["repo"] = repoRoot ?? "" },
+            ct
+        );
+
+    public Task<BattleStateResponse> BattleSelectAsync(
+        string repoRoot,
+        string itemId,
+        CancellationToken ct = default) =>
+        PostAsync<BattleStateResponse>("battle/select", new { repo = repoRoot ?? "", itemId }, ct);
+
+    public Task<BattleStateResponse> BattleStartAsync(
+        string repoRoot,
+        string serial,
+        string? itemId = null,
+        double? fps = null,
+        double? duration = null,
+        CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["repo"] = repoRoot ?? "",
+            ["serial"] = serial
+        };
+        if (!string.IsNullOrWhiteSpace(itemId)) payload["itemId"] = itemId;
+        if (fps.HasValue) payload["fps"] = fps.Value;
+        if (duration.HasValue) payload["duration"] = duration.Value;
+        return PostAsync<BattleStateResponse>("battle/start", payload, ct);
+    }
+
+    public Task<BattleStopResponse> BattleStopAsync(CancellationToken ct = default) =>
+        PostAsync<BattleStopResponse>("battle/stop", new Dictionary<string, object?>(), ct);
+
+    public Task<SimpleActionResponse> BattleMarkAsync(CancellationToken ct = default) =>
+        PostAsync<SimpleActionResponse>("battle/mark", new Dictionary<string, object?>(), ct);
+
+    public Task<BattleStateResponse> BattleAssembleAsync(
+        string repoRoot,
+        string serial,
+        string? itemId = null,
+        CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["repo"] = repoRoot ?? "",
+            ["serial"] = serial
+        };
+        if (!string.IsNullOrWhiteSpace(itemId)) payload["itemId"] = itemId;
+        return PostAsync<BattleStateResponse>("battle/assemble", payload, ct);
+    }
+
+    public Task<BattleStateResponse> BattleAutoRunStartAsync(
+        string repoRoot,
+        string serial,
+        List<string>? itemIds = null,
+        double? fps = null,
+        double? duration = null,
+        bool reenterAfterLast = true,
+        CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["repo"] = repoRoot ?? "",
+            ["serial"] = serial,
+            ["reenterAfterLast"] = reenterAfterLast
+        };
+        if (itemIds is { Count: > 0 }) payload["itemIds"] = itemIds;
+        if (fps.HasValue) payload["fps"] = fps.Value;
+        if (duration.HasValue) payload["duration"] = duration.Value;
+        return PostAsync<BattleStateResponse>("battle/autorun/start", payload, ct);
+    }
+
+    public Task<BattleStopResponse> BattleAutoRunStopAsync(CancellationToken ct = default) =>
+        PostAsync<BattleStopResponse>("battle/autorun/stop", new Dictionary<string, object?>(), ct);
+
+    public Task<BattleStateResponse> BattleDeleteAsync(
+        string repoRoot,
+        string sampleId,
+        string? itemId = null,
+        CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["repo"] = repoRoot ?? "",
+            ["sampleId"] = sampleId
+        };
+        if (!string.IsNullOrWhiteSpace(itemId)) payload["itemId"] = itemId;
+        return PostAsync<BattleStateResponse>("battle/delete", payload, ct);
+    }
+
+    public Task<BattleStateResponse> BattleUpdatePlanAsync(
+        string repoRoot,
+        string? datasetRoot = null,
+        string? server = null,
+        string? language = null,
+        Dictionary<string, object?>? upsertItem = null,
+        CancellationToken ct = default)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["repo"] = repoRoot ?? ""
+        };
+        if (datasetRoot is not null) payload["datasetRoot"] = datasetRoot;
+        if (server is not null) payload["server"] = server;
+        if (language is not null) payload["language"] = language;
+        if (upsertItem is not null) payload["upsertItem"] = upsertItem;
+        return PostAsync<BattleStateResponse>("battle/plan", payload, ct);
+    }
+
     private Uri BuildUri(string relativePath, Dictionary<string, string>? query)
     {
         var baseStr = BaseUri.ToString().TrimEnd('/');

@@ -43,6 +43,12 @@ SOCKET_NAME = "baas_rawframe"
 REMOTE_JAR = "/data/local/tmp/rawframe.jar"
 LOCAL_JAR = _THIS_DIR / "rawframe.jar"
 
+_SUBPROCESS_KWARGS: dict = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if sys.platform == "win32"
+    else {}
+)
+
 
 def _emit(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -52,12 +58,24 @@ def _emit(payload: dict) -> None:
 def _find_adb(custom: str = "") -> str:
     if custom and os.path.isfile(custom):
         return custom
-    for cand in (
+    try:
+        import adb_manager as _adb_mgr
+
+        resolved = _adb_mgr.find_adb_binary(custom_adb=custom)
+        if resolved and os.path.isfile(resolved):
+            return resolved
+    except Exception:
+        pass
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    candidates = [
         shutil.which("adb"),
         "/opt/homebrew/bin/adb",
         "/usr/local/bin/adb",
         str(Path.home() / "Library/Android/sdk/platform-tools/adb"),
-    ):
+    ]
+    if local_app:
+        candidates.append(os.path.join(local_app, "Android", "Sdk", "platform-tools", "adb.exe"))
+    for cand in candidates:
         if cand and os.path.isfile(cand):
             return cand
     raise FileNotFoundError("adb not found")
@@ -132,6 +150,20 @@ def _run_delete_index(dataset_root: Path, sample_id: str) -> int:
 
 
 def main() -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+    default_emulator = "mumu_windows" if sys.platform == "win32" else "mumu_macos"
+    recorder_source = (
+        "baas_capture_win_recorder"
+        if sys.platform == "win32"
+        else ("baas_capture_mac_recorder" if sys.platform == "darwin" else "baas_capture_recorder")
+    )
+
     p = argparse.ArgumentParser(description="BAAS Capture managed battle MCAP worker")
     p.add_argument("--delete-index-only", action="store_true")
     p.add_argument("--dataset-root", required=True)
@@ -146,7 +178,7 @@ def main() -> int:
     p.add_argument("--writer-threads", type=int, default=4)
     p.add_argument("--server", default="Global")
     p.add_argument("--language", default="zh-tw")
-    p.add_argument("--emulator", default="mumu_macos")
+    p.add_argument("--emulator", default=default_emulator)
     p.add_argument("--battle-type", default="normal")
     p.add_argument("--boss", default="")
     p.add_argument("--slot-count", type=int, default=3)
@@ -174,13 +206,32 @@ def main() -> int:
     port = _pick_free_port()
 
     # Push rawframe.jar and start RawFrameServer cleanly
-    subprocess.run([adb, "-s", serial, "shell", "pkill -f RawFrameServer"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    push = subprocess.run([adb, "-s", serial, "push", str(LOCAL_JAR), REMOTE_JAR], capture_output=True, text=True)
+    subprocess.run(
+        [adb, "-s", serial, "shell", "pkill -f RawFrameServer"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **_SUBPROCESS_KWARGS,
+    )
+    push = subprocess.run(
+        [adb, "-s", serial, "push", str(LOCAL_JAR), REMOTE_JAR],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **_SUBPROCESS_KWARGS,
+    )
     if push.returncode != 0:
         _emit({"event": "error", "message": f"推送 rawframe.jar 失败: {(push.stderr or push.stdout).strip()}"})
         return 1
 
-    fwd = subprocess.run([adb, "-s", serial, "forward", f"tcp:{port}", f"localabstract:{SOCKET_NAME}"], capture_output=True, text=True)
+    fwd = subprocess.run(
+        [adb, "-s", serial, "forward", f"tcp:{port}", f"localabstract:{SOCKET_NAME}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **_SUBPROCESS_KWARGS,
+    )
     if fwd.returncode != 0:
         _emit({"event": "error", "message": f"建立 adb forward 失败: {(fwd.stderr or fwd.stdout).strip()}"})
         return 1
@@ -189,7 +240,15 @@ def main() -> int:
         adb, "-s", serial, "shell",
         f"CLASSPATH={REMOTE_JAR} app_process /system/bin RawFrameServer {SOCKET_NAME} 1280 720",
     ]
-    srv_proc = subprocess.Popen(srv_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    srv_proc = subprocess.Popen(
+        srv_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **_SUBPROCESS_KWARGS,
+    )
 
     stop_event = threading.Event()
     mark_lock = threading.Lock()
@@ -198,8 +257,11 @@ def main() -> int:
     def _handle_sig(_sig, _frame):
         stop_event.set()
 
-    signal.signal(signal.SIGINT, _handle_sig)
-    signal.signal(signal.SIGTERM, _handle_sig)
+    for _sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(_sig, _handle_sig)
+        except Exception:
+            pass
 
     def _stdin_loop():
         try:
@@ -252,7 +314,7 @@ def main() -> int:
         writer = BaasMcapRos2Writer(
             mcap_path=mcap_path,
             metadata_yaml_path=yaml_path,
-            library="baas_capture_mac_recorder",
+            library=recorder_source,
         )
         timeline = pb.TimelineIndex()
         timeline.schema_version = 2
@@ -442,7 +504,7 @@ def main() -> int:
         meta = pb.SampleMetadata()
         meta.schema_version = 2
         meta.sample_id = sample_id
-        meta.source = "baas_capture_mac_recorder"
+        meta.source = recorder_source
         meta.capture_mode = "session"
         meta.server = args.server
         meta.language = args.language
@@ -556,8 +618,18 @@ def main() -> int:
                 srv_proc.kill()
             except Exception:
                 pass
-        subprocess.run([adb, "-s", serial, "shell", "pkill -f RawFrameServer"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run([adb, "-s", serial, "forward", "--remove", f"tcp:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            [adb, "-s", serial, "shell", "pkill -f RawFrameServer"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **_SUBPROCESS_KWARGS,
+        )
+        subprocess.run(
+            [adb, "-s", serial, "forward", "--remove", f"tcp:{port}"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **_SUBPROCESS_KWARGS,
+        )
 
 
 if __name__ == "__main__":

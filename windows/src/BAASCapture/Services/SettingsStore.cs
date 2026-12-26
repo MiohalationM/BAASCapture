@@ -21,6 +21,7 @@ public sealed class AppSettings
     public SurfaceMaterial SurfaceMaterial { get; set; } =
         Win32Backdrop.SupportsSystemBackdrop ? SurfaceMaterial.Mica : SurfaceMaterial.Solid;
     public bool AutoDimOnUnfocus { get; set; } = false;
+    public AppWorkspaceMode WorkspaceMode { get; set; } = AppWorkspaceMode.Template;
     public ShortcutMap Shortcuts { get; set; } = new();
 }
 

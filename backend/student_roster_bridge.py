@@ -100,10 +100,24 @@ def discover_student_status_repo(repo_root: str = "") -> Optional[str]:
     return None
 
 
+def _default_appdata_dir(platform: Optional[str] = None) -> str:
+    plat = platform or sys.platform
+    if plat == "darwin":
+        return os.path.expanduser("~/Library/Application Support/BAASCapture")
+    if plat == "win32":
+        base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+        return os.path.join(base, "BAASCapture")
+    return os.path.expanduser("~/.local/share/BAASCapture")
+
+
 def ensure_vision_ocr_binary() -> str:
+    if sys.platform != "darwin":
+        raise RuntimeError(
+            "未找到 rapidocr-onnxruntime（Windows/Linux 请在 Python 环境执行: pip install rapidocr-onnxruntime）"
+        )
     if os.path.isfile(VISION_OCR_BIN) and os.access(VISION_OCR_BIN, os.X_OK):
         return VISION_OCR_BIN
-    if sys.platform == "darwin" and os.path.isfile(VISION_OCR_SWIFT):
+    if os.path.isfile(VISION_OCR_SWIFT):
         subprocess.run(
             [
                 "swiftc", "-O", VISION_OCR_SWIFT, "-o", VISION_OCR_BIN,
@@ -608,31 +622,256 @@ def run_student_roster_scan(
         ocr.close()
 
 
+def scan_assistant_roster(
+    *,
+    serial: str,
+    adb_path: str = "",
+    server: str = "Global",
+    language: str = "zh-tw",
+    repo_root: str = "",
+    output_path: str = "",
+    roster_path: str = "",
+    on_stage: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Scan all currently borrowable Assistant students (STRIKER + SPECIAL) in Quick Formation.
+
+    Reuses BAAS `core.matcher.formation_ops.iter_candidate_pages(..., source_tab="ASSISTANT")`,
+    cross-references against owned/unowned students in `student_roster.json`, and saves JSON.
+    """
+    import auto_formation_bridge
+    import battle_autorun as ba
+
+    formation_repo = auto_formation_bridge.discover_formation_repo(repo_root)
+    if not formation_repo:
+        raise RuntimeError("未找到含助战扫描原语的自动编队仓库（core-auto-formation）")
+
+    norm = os.path.abspath(formation_repo)
+    if norm not in sys.path:
+        sys.path.insert(0, norm)
+
+    from core.matcher import get_catalog
+    from core.matcher.formation_matcher import is_formation_screen, is_outer_formation_screen
+    from core.matcher.formation_ops import (
+        PageScanSummary,
+        ensure_source_tab,
+        iter_candidate_pages,
+        reset_dirty_filter,
+        reset_tab_scroll_to_top,
+    )
+
+    def _stage(msg: str) -> None:
+        if on_stage:
+            on_stage(msg)
+
+    t0 = time.perf_counter()
+    drv = ba.AdbDriver(serial=serial, adb_path=adb_path)
+    baas = auto_formation_bridge._AdbBaasAdapter(serial=serial, adb_path=adb_path, server=server)
+    stop_ev = threading.Event()
+
+    _stage("检测当前界面并进入「快速編輯」…")
+    frame = drv.capture()
+    in_modal = bool(is_formation_screen(frame, "qf", server))
+    if not in_modal:
+        if not is_outer_formation_screen(frame, "qf", server):
+            # Try Mock / Active-Season Lobby -> Room Info -> Outer Edit
+            if ba.find_lobby_reenter_xy(frame) is not None or ba.is_room_info_reenter_popup(frame) or ba.is_room_info_practice_popup(frame):
+                ba._ensure_on_outer_edit(
+                    driver=drv,
+                    stop_event=stop_ev,
+                    on_stage=_stage,
+                    repo_root=repo_root,
+                    server=server,
+                    language=language,
+                )
+                frame = drv.capture()
+        if is_outer_formation_screen(frame, "qf", server):
+            _stage("正在打开「快速編輯」…")
+            drv.tap(*auto_formation_bridge.OUTER_QUICK_FORMATION_XY, sleep_after=0.65)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                frame = drv.capture()
+                if is_formation_screen(frame, "qf", server):
+                    in_modal = True
+                    break
+                time.sleep(0.25)
+    if not in_modal:
+        raise RuntimeError("请先进入总力战/模拟总力战的「編輯」或「快速編輯」界面后再扫描助战列表")
+
+    cat = get_catalog()
+    by_uid: Dict[str, Dict[str, Any]] = {}
+    pages_scanned: Dict[str, int] = {}
+
+    ensure_source_tab(baas, "qf", "ASSISTANT", server=server)
+    try:
+        reset_dirty_filter(baas, "qf", server=server)
+    except Exception:
+        pass
+
+    for tab in ("STRIKER", "SPECIAL"):
+        _stage(f"正在翻页扫描「幫手」{tab} 助战列表…")
+        try:
+            reset_tab_scroll_to_top(baas, "qf", tab, server=server)
+        except Exception:
+            pass
+        summary = PageScanSummary()
+        for page_idx, _pframe, _sb, slots in iter_candidate_pages(
+            baas,
+            "qf",
+            tab,
+            server=server,
+            max_pages=25,
+            include_clipped=True,
+            source_tab="ASSISTANT",
+            skip_dimmed=False,
+            summary=summary,
+        ):
+            for sl in slots:
+                if getattr(sl, "status", "") != "MATCH" or getattr(sl, "is_clipped", False):
+                    continue
+                uid = getattr(sl, "canonical_uid", None) or getattr(sl, "student_uid", None)
+                if not uid:
+                    continue
+                conf = float(getattr(sl, "score1", 0.0) or 0.0)
+                if conf < 0.72:
+                    continue
+                base_uid = cat.dual_form_base_key(uid) if hasattr(cat, "dual_form_base_key") else uid
+                entry = cat.student_by_uid.get(base_uid) or cat.student_by_uid.get(uid) or {}
+                dimmed = bool(getattr(sl, "is_dimmed", False))
+                rec = by_uid.get(base_uid)
+                if rec is None:
+                    rec = {
+                        "student_uid": base_uid,
+                        "student_id": entry.get("id"),
+                        "en_name": str(entry.get("en_name") or ""),
+                        "cn_name": str(entry.get("cn_name") or ""),
+                        "tw_name": str(entry.get("tw_name") or ""),
+                        "squad_type": "Support" if tab == "SPECIAL" else "Main",
+                        "tab": tab,
+                        "available": not dimmed,
+                        "best_confidence": round(conf, 4),
+                        "pages": [page_idx + 1],
+                    }
+                    by_uid[base_uid] = rec
+                else:
+                    if not dimmed:
+                        rec["available"] = True
+                    if conf > rec["best_confidence"]:
+                        rec["best_confidence"] = round(conf, 4)
+                    if (page_idx + 1) not in rec["pages"]:
+                        rec["pages"].append(page_idx + 1)
+        pages_scanned[tab] = int(summary.pages_scanned)
+
+    # Cross-reference with saved owned/unowned Box report if present
+    owned_uids: set[str] = set()
+    unowned_uids: set[str] = set()
+    roster_file = Path(roster_path or os.path.join(_default_appdata_dir(), "student_roster.json"))
+    if roster_file.is_file():
+        try:
+            rdoc = json.loads(roster_file.read_text(encoding="utf-8"))
+            for s in rdoc.get("students") or []:
+                if s.get("student_uid"):
+                    owned_uids.add(str(s["student_uid"]))
+                    for lu in s.get("linked_uids") or []:
+                        owned_uids.add(str(lu))
+            for u in rdoc.get("unowned_students") or []:
+                if u.get("uid"):
+                    unowned_uids.add(str(u["uid"]))
+        except Exception:
+            pass
+
+    assistants_list = sorted(
+        by_uid.values(),
+        key=lambda r: (0 if r["squad_type"] == "Main" else 1, int(r.get("student_id") or 999999)),
+    )
+    covers_unowned = [r for r in assistants_list if (r["student_uid"] in unowned_uids) or (owned_uids and r["student_uid"] not in owned_uids)]
+
+    elapsed = round(time.perf_counter() - t0, 1)
+    payload: Dict[str, Any] = {
+        "schema_version": "baas_assistant_roster_v1",
+        "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "server": server,
+        "language": language,
+        "max_borrow_per_squad": 1,
+        "elapsed_seconds": elapsed,
+        "pages_scanned": pages_scanned,
+        "summary": {
+            "total_borrowable": len(assistants_list),
+            "striker_count": sum(1 for r in assistants_list if r["squad_type"] == "Main"),
+            "special_count": sum(1 for r in assistants_list if r["squad_type"] == "Support"),
+            "covers_unowned_count": len(covers_unowned),
+            "covers_unowned_strikers": sum(1 for r in covers_unowned if r["squad_type"] == "Main"),
+        },
+        "covers_unowned": covers_unowned,
+        "assistants": assistants_list,
+    }
+
+    if output_path:
+        out_p = Path(output_path).expanduser().resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out_p.with_suffix(out_p.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, out_p)
+        payload["savedPath"] = str(out_p)
+    return payload
+
+
 def _emit(payload: Dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Headless BAAS student Box & progression scanner")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+    default_dir = _default_appdata_dir()
+    p = argparse.ArgumentParser(description="Headless BAAS student Box & Assistant roster scanner")
+    p.add_argument("--assistants", action="store_true", help="Scan borrowable Assistant tab instead of owned Box")
     p.add_argument("--serial", required=True)
     p.add_argument("--adb-path", default="")
     p.add_argument("--server", default="Global")
     p.add_argument("--language", default="zh-tw")
     p.add_argument("--repo-root", default="")
-    p.add_argument("--output", default=os.path.expanduser("~/Library/Application Support/BAASCapture/student_roster.json"))
+    p.add_argument("--output", default="")
+    p.add_argument("--roster-path", default=os.path.join(default_dir, "student_roster.json"))
     p.add_argument("--max-students", type=int, default=400)
     p.add_argument("--ocr-workers", type=int, default=2)
     p.add_argument("--return-to-main-page", action="store_true")
     args = p.parse_args()
     try:
+        if args.assistants:
+            out_path = args.output or os.path.join(default_dir, "assistant_roster.json")
+            res = scan_assistant_roster(
+                serial=args.serial,
+                adb_path=args.adb_path,
+                server=args.server,
+                language=args.language,
+                repo_root=args.repo_root,
+                output_path=out_path,
+                roster_path=args.roster_path,
+                on_stage=lambda s: _emit({"event": "stage", "stage": s}),
+            )
+            _emit({
+                "event": "done",
+                "savedPath": res.get("savedPath") or out_path,
+                "durationSec": res.get("elapsed_seconds"),
+                "pagesScanned": res.get("pages_scanned"),
+                "summary": res.get("summary") or {},
+            })
+            return 0
+
+        out_path = args.output or os.path.join(default_dir, "student_roster.json")
         res = run_student_roster_scan(
             serial=args.serial,
             adb_path=args.adb_path,
             server=args.server,
             language=args.language,
             repo_root=args.repo_root,
-            output_path=args.output,
+            output_path=out_path,
             max_students=args.max_students,
             ocr_workers=args.ocr_workers,
             return_to_main_page=args.return_to_main_page,
@@ -652,7 +891,7 @@ def main() -> int:
         summary = res.get("summary") or {}
         _emit({
             "event": "done",
-            "savedPath": res.get("savedPath") or args.output,
+            "savedPath": res.get("savedPath") or out_path,
             "complete": res.get("complete"),
             "stopReason": res.get("stop_reason"),
             "durationSec": round(float(res.get("duration_seconds") or 0.0), 1),

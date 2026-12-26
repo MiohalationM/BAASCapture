@@ -1,0 +1,99 @@
+<Window x:Class="BAASCapture.Views.AddBattleWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="新增自定义录屏局"
+        Width="430"
+        Height="490"
+        WindowStartupLocation="Manual"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="NoResize"
+        Background="Transparent"
+        FontFamily="{StaticResource UiFont}"
+        Foreground="{DynamicResource ThemeTextPrimaryBrush}"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="5"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
+
+    <Grid Background="{DynamicResource ThemeBackdropRootBrush}">
+        <Grid Margin="16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="Header_MouseLeftButtonDown" Margin="0,0,0,12">
+                <TextBlock Text="新增自定义录屏局" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button HorizontalAlignment="Right" Style="{StaticResource ToolbarIconButton}" ToolTip="关闭" Click="CancelButton_Click">
+                    <Path Data="M 3,3 L 11,11 M 11,3 L 3,11"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          StrokeThickness="1.35"
+                          StrokeStartLineCap="Round"
+                          Width="10" Height="10"
+                          Stretch="Uniform" />
+                </Button>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="0,0,4,0">
+                    <TextBlock Text="标题（如 D6 · 黑影 EX）" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="TitleBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource UiFont}" Height="28" Margin="0,0,0,9" />
+
+                    <TextBlock Text="Boss 标识" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="BossBox" Text="Drumbarka_Extreme_Mock" Style="{StaticResource ModernTextBox}" Height="28" Margin="0,0,0,9" />
+
+                    <TextBlock Text="阵容备注（简中）" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="FormationDisplayBox" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource UiFont}" Height="28" Margin="0,0,0,9" />
+
+                    <TextBlock Text="SchaleDB 英文阵容（逗号分隔）" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="FormationEnBox" Style="{StaticResource ModernTextBox}" Height="28" Margin="0,0,0,9" />
+
+                    <TextBlock Text="助战角色（可选，如 Haruka (Dress)）" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="BorrowBox" Style="{StaticResource ModernTextBox}" Height="28" Margin="0,0,0,10" />
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="帧率" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                            <Border Background="{DynamicResource ThemeSurfaceControlBrush}" CornerRadius="6" Padding="2">
+                                <UniformGrid Columns="2">
+                                    <RadioButton x:Name="Fps30Radio" Content="30 FPS" GroupName="AddBattleFps" IsChecked="True" Style="{StaticResource SegmentedOption}" Padding="6,4" />
+                                    <RadioButton x:Name="Fps10Radio" Content="10 FPS" GroupName="AddBattleFps" Style="{StaticResource SegmentedOption}" Padding="6,4" />
+                                </UniformGrid>
+                            </Border>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="时长" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                            <Border Background="{DynamicResource ThemeSurfaceControlBrush}" CornerRadius="6" Padding="2">
+                                <UniformGrid Columns="3">
+                                    <RadioButton x:Name="Dur50Radio" Content="50s" GroupName="AddBattleDur" IsChecked="True" Style="{StaticResource SegmentedOption}" Padding="4,4" />
+                                    <RadioButton x:Name="Dur60Radio" Content="60s" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="4,4" />
+                                    <RadioButton x:Name="Dur0Radio" Content="手动停" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="4,4" />
+                                </UniformGrid>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="操作提示" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
+                    <TextBox x:Name="NoteBox" Text="进纯战斗画面开 AUTO 后按 Alt+Shift+S 开录" Style="{StaticResource ModernTextBox}" FontFamily="{StaticResource UiFont}" Height="28" Margin="0,0,0,4" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button Content="取消" Style="{StaticResource SecondaryChipButton}" Height="28" Padding="14,0" Margin="0,0,8,0" Click="CancelButton_Click" />
+                <Button x:Name="SubmitButton" Content="添加并选中" Style="{StaticResource PrimaryAccentButton}" Height="28" Padding="14,0" Click="SubmitButton_Click" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

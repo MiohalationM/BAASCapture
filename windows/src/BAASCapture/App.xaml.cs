@@ -78,7 +78,7 @@ public partial class App : Application
 
         _trayIcon = new TrayIconService(
             onToggleHud: ToggleHud,
-            onCapture: () => _ = _vm.CaptureCurrentAsync(),
+            onCapture: () => _vm.HandleHotKey(HotKeyAction.Capture),
             onToggleMini: () => _vm.ToggleMiniMode(),
             onQuit: ShutdownApp
         );

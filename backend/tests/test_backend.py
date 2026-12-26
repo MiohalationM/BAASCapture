@@ -224,6 +224,11 @@ class BackendTests(unittest.TestCase):
             self.assertIn("baas_suggest_crop", tool_names)
             self.assertIn("baas_prepare_capture_script", tool_names)
             self.assertIn("baas_import_capture_frames", tool_names)
+            self.assertIn("baas_push_battle_plan", tool_names)
+            self.assertIn("baas_get_battle_status", tool_names)
+            self.assertIn("baas_scan_student_roster", tool_names)
+            self.assertIn("baas_scan_assistants", tool_names)
+            self.assertIn("baas_get_assistants", tool_names)
 
             push_resp = disp.handle_request(
                 {
@@ -680,6 +685,24 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(recorded, ["d1"])
         self.assertEqual(drv.state, "outer_edit")
         self.assertIn(ba.PAUSE_LOBBY_XY, drv.taps)
+
+    def test_windows_recorder_python_candidates_and_appdata_paths(self):
+        import battle_manager
+        import student_roster_bridge
+
+        win_cands = battle_manager._recorder_python_candidates(
+            repo_root="/tmp/work/blue_archive_auto_script",
+            platform="win32",
+        )
+        self.assertTrue(
+            any("BAAS_Cpp" in p and p.endswith(os.path.join("Scripts", "python.exe")) for p in win_cands)
+        )
+        self.assertTrue(
+            any("BAASCapture" in p and p.endswith(os.path.join("Scripts", "python.exe")) for p in win_cands)
+        )
+        with patch.dict(os.environ, {"LOCALAPPDATA": "/tmp/win_localappdata"}, clear=False):
+            win_app = student_roster_bridge._default_appdata_dir(platform="win32")
+            self.assertTrue(win_app.endswith(os.path.join("win_localappdata", "BAASCapture")))
 
     def test_verify_module_with_baas_real_repo_no_logger_crash(self):
         repo = os.environ.get("BAAS_TEST_REPO", "").strip()

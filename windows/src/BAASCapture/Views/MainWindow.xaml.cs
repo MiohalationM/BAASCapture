@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -24,6 +25,7 @@ public partial class MainWindow : Window
     private AuditWindow? _auditWindow;
     private SettingsWindow? _settingsWindow;
     private VerifyWindow? _verifyWindow;
+    private AddBattleWindow? _addBattleWindow;
 
     public MainWindow(CaptureViewModel vm)
     {
@@ -38,6 +40,7 @@ public partial class MainWindow : Window
         };
 
         ProgressTrackGrid.SizeChanged += (_, _) => UpdateProgressHairline();
+        BattleLiveProgressTrack.SizeChanged += (_, _) => UpdateBattleLiveProgressBar();
 
         _vm.PropertyChanged += Vm_PropertyChanged;
         _vm.OnMiniModeChanged = ApplyMiniMode;
@@ -73,12 +76,25 @@ public partial class MainWindow : Window
         switch (e.PropertyName)
         {
             case nameof(CaptureViewModel.IsHudHovered):
-            // These three notifications accompany Navigator. Render its changes just once.
+            // These notifications accompany Navigator or BattleState. Render changes once.
             case nameof(CaptureViewModel.GroupedTasks):
             case nameof(CaptureViewModel.GapsOnly):
             case nameof(CaptureViewModel.CompletionProgress):
             case nameof(CaptureViewModel.AutoDimOnUnfocus):
             case nameof(CaptureViewModel.SoundEnabled):
+            case nameof(CaptureViewModel.BattleLive):
+            case nameof(CaptureViewModel.BattleAssemble):
+            case nameof(CaptureViewModel.BattleAutoRun):
+            case nameof(CaptureViewModel.AutoFormationReady):
+            case nameof(CaptureViewModel.BattlePendingCount):
+            case nameof(CaptureViewModel.CanAssembleActiveBattle):
+            case nameof(CaptureViewModel.CanStartBattleAutoRun):
+            case nameof(CaptureViewModel.ActiveBattleItem):
+            case nameof(CaptureViewModel.ActiveBattleIndex):
+            case nameof(CaptureViewModel.BattleRecordedCount):
+            case nameof(CaptureViewModel.BattleTotalCount):
+            case nameof(CaptureViewModel.BattleCompletionProgress):
+            case nameof(CaptureViewModel.BattleDatasetShortName):
                 return;
 
             case nameof(CaptureViewModel.StatusBanner):
@@ -89,7 +105,23 @@ public partial class MainWindow : Window
             case nameof(CaptureViewModel.GitDirtyFiles):
             case nameof(CaptureViewModel.IsVerifying):
                 UpdateFooter();
+                if (_vm.WorkspaceMode == AppWorkspaceMode.Battle) UpdateBattleViews();
                 if (GitPopup.IsOpen) RefreshGitPopupContent();
+                return;
+
+            case nameof(CaptureViewModel.BattleState):
+            case nameof(CaptureViewModel.BattleFpsOverride):
+            case nameof(CaptureViewModel.BattleDurationOverride):
+            case nameof(CaptureViewModel.EffectiveBattleFps):
+            case nameof(CaptureViewModel.EffectiveBattleDuration):
+            case nameof(CaptureViewModel.IsStartingBattle):
+                UpdateChrome();
+                UpdateBattleViews();
+                UpdatePersistentActivityBorder();
+                return;
+
+            case nameof(CaptureViewModel.WorkspaceMode):
+                RefreshAll();
                 return;
 
             case nameof(CaptureViewModel.DeviceHealth):
@@ -106,13 +138,7 @@ public partial class MainWindow : Window
 
             case nameof(CaptureViewModel.IsCapturing):
                 UpdateShutter();
-                if (_vm.IsCapturing)
-                {
-                    CaptureFlashBorder.BeginAnimation(OpacityProperty, null);
-                    CaptureFlashBorder.BorderBrush = ResBrush("ThemeAccentBrush");
-                    CaptureFlashBorder.Opacity = 0.65;
-                }
-                else CaptureFlashBorder.Opacity = 0;
+                UpdatePersistentActivityBorder();
                 return;
 
             case nameof(CaptureViewModel.Navigator):
@@ -127,6 +153,7 @@ public partial class MainWindow : Window
                 UpdateChrome();
                 UpdateMissionAndMini();
                 UpdateReviewDock();
+                if (_vm.WorkspaceMode == AppWorkspaceMode.Battle) UpdateBattleViews();
                 return;
 
             default:
@@ -139,11 +166,19 @@ public partial class MainWindow : Window
     {
         UpdateChrome();
         UpdateBodyState();
-        UpdateMissionAndMini();
-        UpdateReviewDock();
-        _renderedNavigator = null;
-        if (!_vm.IsMiniMode) UpdateChecklist();
+        if (_vm.WorkspaceMode == AppWorkspaceMode.Battle)
+        {
+            UpdateBattleViews();
+        }
+        else
+        {
+            UpdateMissionAndMini();
+            UpdateReviewDock();
+            _renderedNavigator = null;
+            if (!_vm.IsMiniMode) UpdateChecklist();
+        }
         UpdateFooter();
+        UpdatePersistentActivityBorder();
         if (DevicePopup.IsOpen) RefreshDevicePopupContent();
         if (GitPopup.IsOpen) RefreshGitPopupContent();
     }
@@ -151,15 +186,62 @@ public partial class MainWindow : Window
     private Brush ResBrush(string key) =>
         (Brush?)Application.Current.TryFindResource(key) ?? Brushes.Gray;
 
+    private void UpdatePersistentActivityBorder()
+    {
+        if (_vm.BattleLive.Recording)
+        {
+            CaptureFlashBorder.BeginAnimation(OpacityProperty, null);
+            CaptureFlashBorder.BorderBrush = ResBrush("ThemeCrimsonBrush");
+            CaptureFlashBorder.Opacity = 0.72;
+        }
+        else if (_vm.IsCapturing || _vm.BattleAssemble.Running || _vm.BattleAutoRun.Running)
+        {
+            CaptureFlashBorder.BeginAnimation(OpacityProperty, null);
+            CaptureFlashBorder.BorderBrush = ResBrush("ThemeAccentBrush");
+            CaptureFlashBorder.Opacity = 0.65;
+        }
+        else
+        {
+            CaptureFlashBorder.BeginAnimation(OpacityProperty, null);
+            CaptureFlashBorder.Opacity = 0;
+        }
+    }
+
     private void UpdateChrome()
     {
-        McpBadgeButton.Visibility = _vm.PlanSource is not null ? Visibility.Visible : Visibility.Collapsed;
-        McpPopupScopeText.Text = $"{_vm.SelectedLocale} / {_vm.SelectedModule}";
+        var isBattle = _vm.WorkspaceMode == AppWorkspaceMode.Battle;
+        var isRecording = _vm.BattleLive.Recording;
 
-        ProgressCounterText.Text = $"{_vm.Navigator.CapturedCount}/{_vm.Navigator.TotalCount}";
-        ProgressCounterText.Foreground = _vm.Navigator.IsAllCaptured
-            ? ResBrush("ThemeEmeraldBrush")
-            : ResBrush("ThemeTextSecondaryBrush");
+        ModeTemplateBorder.Background = !isBattle ? ResBrush("ThemeAccentBrush") : Brushes.Transparent;
+        ModeTemplateText.Foreground = !isBattle ? Brushes.White : ResBrush("ThemeTextSecondaryBrush");
+        ModeTemplateText.FontWeight = !isBattle ? FontWeights.SemiBold : FontWeights.Medium;
+
+        ModeBattleBorder.Background = isBattle
+            ? ResBrush(isRecording ? "ThemeCrimsonBrush" : "ThemeAccentBrush")
+            : Brushes.Transparent;
+        ModeBattleText.Foreground = isBattle ? Brushes.White : ResBrush("ThemeTextSecondaryBrush");
+        ModeBattleText.FontWeight = isBattle ? FontWeights.SemiBold : FontWeights.Medium;
+
+        McpBadgeButton.Visibility = !isBattle && _vm.PlanSource is not null ? Visibility.Visible : Visibility.Collapsed;
+        McpPopupScopeText.Text = $"{_vm.SelectedLocale} / {_vm.SelectedModule}";
+        AuditButton.Visibility = isBattle ? Visibility.Collapsed : Visibility.Visible;
+
+        if (isBattle)
+        {
+            ProgressCounterText.Text = $"{_vm.BattleRecordedCount}/{_vm.BattleTotalCount}";
+            ProgressCounterText.Foreground = isRecording
+                ? ResBrush("ThemeCrimsonBrush")
+                : (_vm.BattleTotalCount > 0 && _vm.BattleRecordedCount == _vm.BattleTotalCount
+                    ? ResBrush("ThemeEmeraldBrush")
+                    : ResBrush("ThemeTextSecondaryBrush"));
+        }
+        else
+        {
+            ProgressCounterText.Text = $"{_vm.Navigator.CapturedCount}/{_vm.Navigator.TotalCount}";
+            ProgressCounterText.Foreground = _vm.Navigator.IsAllCaptured
+                ? ResBrush("ThemeEmeraldBrush")
+                : ResBrush("ThemeTextSecondaryBrush");
+        }
 
         MiniModeButton.ToolTip = _vm.IsMiniMode ? "展开面板" : "迷你条";
         CloseHudButton.ToolTip = $"隐藏悬浮窗 ({_vm.Shortcuts.SpecFor(HotKeyAction.ToggleHud).DisplayString})";
@@ -172,15 +254,33 @@ public partial class MainWindow : Window
         LocaleLabelText.Text = _vm.ShortSelectedLocale;
         ModuleLabelText.Text = _vm.SelectedModule;
 
-        var normalVis = _vm.IsMiniMode ? Visibility.Collapsed : Visibility.Visible;
-        Divider1.Visibility = normalVis;
-        LocaleButton.Visibility = normalVis;
-        Divider2.Visibility = normalVis;
-        ModuleButton.Visibility = normalVis;
-        Divider3.Visibility = normalVis;
-        RefreshTasksButton.Visibility = normalVis;
-        MiniScopeText.Visibility = _vm.IsMiniMode ? Visibility.Visible : Visibility.Collapsed;
-        MiniScopeText.Text = $"{_vm.ShortSelectedLocale} · {_vm.SelectedModule}";
+        if (isBattle)
+        {
+            Divider1.Visibility = Visibility.Visible;
+            LocaleButton.Visibility = Visibility.Collapsed;
+            Divider2.Visibility = Visibility.Collapsed;
+            ModuleButton.Visibility = Visibility.Collapsed;
+            MiniScopeText.Visibility = Visibility.Collapsed;
+            BattleScopeText.Visibility = Visibility.Visible;
+            BattleScopeText.Text = $"{_vm.BattleState?.Server ?? "Global"} · {_vm.BattleState?.Language ?? "zh-tw"}";
+            Divider3.Visibility = _vm.IsMiniMode ? Visibility.Collapsed : Visibility.Visible;
+            RefreshTasksButton.Visibility = _vm.IsMiniMode ? Visibility.Collapsed : Visibility.Visible;
+            RefreshTasksButton.ToolTip = "刷新录屏清单";
+        }
+        else
+        {
+            var normalVis = _vm.IsMiniMode ? Visibility.Collapsed : Visibility.Visible;
+            Divider1.Visibility = normalVis;
+            LocaleButton.Visibility = normalVis;
+            Divider2.Visibility = normalVis;
+            ModuleButton.Visibility = normalVis;
+            Divider3.Visibility = normalVis;
+            RefreshTasksButton.Visibility = normalVis;
+            RefreshTasksButton.ToolTip = "刷新清单";
+            BattleScopeText.Visibility = Visibility.Collapsed;
+            MiniScopeText.Visibility = _vm.IsMiniMode ? Visibility.Visible : Visibility.Collapsed;
+            MiniScopeText.Text = $"{_vm.ShortSelectedLocale} · {_vm.SelectedModule}";
+        }
 
         UpdateProgressHairline();
     }
@@ -189,10 +289,38 @@ public partial class MainWindow : Window
     {
         var trackW = ProgressTrackGrid.ActualWidth;
         if (trackW <= 0) return;
-        var targetW = trackW * _vm.CompletionProgress;
-        ProgressHairlineFill.Background = _vm.Navigator.IsAllCaptured
-            ? ResBrush("ThemeEmeraldBrush")
-            : ResBrush("ThemeAccentBrush");
+
+        var isBattle = _vm.WorkspaceMode == AppWorkspaceMode.Battle;
+        double frac;
+        Brush fill;
+        if (isBattle)
+        {
+            var live = _vm.BattleLive;
+            if (live.Recording && live.DurationSec > 0)
+            {
+                frac = Math.Clamp(live.ElapsedSec / live.DurationSec, 0.0, 1.0);
+                fill = ResBrush("ThemeCrimsonBrush");
+            }
+            else
+            {
+                frac = _vm.BattleCompletionProgress;
+                fill = live.Recording
+                    ? ResBrush("ThemeCrimsonBrush")
+                    : (_vm.BattleTotalCount > 0 && _vm.BattleRecordedCount == _vm.BattleTotalCount
+                        ? ResBrush("ThemeEmeraldBrush")
+                        : ResBrush("ThemeAccentBrush"));
+            }
+        }
+        else
+        {
+            frac = _vm.CompletionProgress;
+            fill = _vm.Navigator.IsAllCaptured
+                ? ResBrush("ThemeEmeraldBrush")
+                : ResBrush("ThemeAccentBrush");
+        }
+
+        var targetW = trackW * frac;
+        ProgressHairlineFill.Background = fill;
 
         if (Math.Abs(_progressWidth - targetW) < 0.01) return;
         _progressWidth = targetW;
@@ -216,6 +344,8 @@ public partial class MainWindow : Window
         OnboardingPanel.Visibility = Visibility.Collapsed;
         MiniModePanel.Visibility = Visibility.Collapsed;
         FullWorkspacePanel.Visibility = Visibility.Collapsed;
+        BattleMiniPanel.Visibility = Visibility.Collapsed;
+        BattleWorkspacePanel.Visibility = Visibility.Collapsed;
 
         if (!string.IsNullOrEmpty(_vm.BackendError))
         {
@@ -228,6 +358,13 @@ public partial class MainWindow : Window
         else if (!_vm.BackendReady)
         {
             LoadingPanel.Visibility = Visibility.Visible;
+        }
+        else if (_vm.WorkspaceMode == AppWorkspaceMode.Battle)
+        {
+            if (_vm.IsMiniMode)
+                BattleMiniPanel.Visibility = Visibility.Visible;
+            else
+                BattleWorkspacePanel.Visibility = Visibility.Visible;
         }
         else if (!_vm.HasValidRepo)
         {
@@ -744,6 +881,469 @@ public partial class MainWindow : Window
         VerifyButtonText.Text = _vm.IsVerifying ? "校验中" : "校验";
     }
 
+    // MARK: - Battle Recorder Views
+
+    private static string FormatBattleTime(double elapsed, double duration)
+    {
+        var el = elapsed.ToString("0.0", CultureInfo.InvariantCulture);
+        if (duration > 0)
+        {
+            var dur = duration.ToString("0", CultureInfo.InvariantCulture);
+            return $"{el}s / {dur}s";
+        }
+        return $"{el}s";
+    }
+
+    private Brush BattleFpsBrush(double actual, double target)
+    {
+        if (actual <= 0) return ResBrush("ThemeTextMutedBrush");
+        if (actual >= target * 0.92) return ResBrush("ThemeEmeraldBrush");
+        if (actual >= target * 0.75) return ResBrush("ThemeAmberBrush");
+        return ResBrush("ThemeCrimsonBrush");
+    }
+
+    private void UpdateBattleLiveProgressBar()
+    {
+        var live = _vm.BattleLive;
+        if (!live.Recording || live.DurationSec <= 0)
+        {
+            BattleLiveProgressTrack.Visibility = Visibility.Collapsed;
+            return;
+        }
+        BattleLiveProgressTrack.Visibility = Visibility.Visible;
+        var trackW = BattleLiveProgressTrack.ActualWidth;
+        if (trackW <= 0) return;
+        var frac = Math.Clamp(live.ElapsedSec / live.DurationSec, 0.0, 1.0);
+        BattleLiveProgressFill.Width = Math.Max(4.0, trackW * frac);
+    }
+
+    private void UpdateBattleViews()
+    {
+        var state = _vm.BattleState;
+        var live = _vm.BattleLive;
+        var asm = _vm.BattleAssemble;
+        var ar = _vm.BattleAutoRun;
+        var item = _vm.ActiveBattleItem;
+        var capShortcut = _vm.Shortcuts.SpecFor(HotKeyAction.Capture).DisplayString;
+        var markShortcut = _vm.Shortcuts.SpecFor(HotKeyAction.RetakeLast).DisplayString;
+        var prevShortcut = _vm.Shortcuts.SpecFor(HotKeyAction.PreviousItem).DisplayString;
+        var nextShortcut = _vm.Shortcuts.SpecFor(HotKeyAction.SkipNext).DisplayString;
+        var asmShortcut = _vm.Shortcuts.SpecFor(HotKeyAction.ToggleLoupe).DisplayString;
+
+        var recordLabel = live.Stopping
+            ? "封装 MCAP…"
+            : (_vm.IsStartingBattle
+                ? "启动抓帧…"
+                : (live.Recording ? "停止并保存" : (item?.Recorded == true ? "重新录制" : "开始录制")));
+        var recordStyle = (Style)Application.Current.FindResource(live.Recording ? "PrimaryDangerButton" : "PrimaryAccentButton");
+        var recordEnabled = !(_vm.IsStartingBattle || live.Stopping || asm.Running || ar.Running);
+
+        // 1. Mini Battle Strip
+        BattleMiniIndexText.Text = _vm.ActiveBattleIndex.HasValue ? $"#{_vm.ActiveBattleIndex.Value}" : "";
+        BattleMiniIndexText.Foreground = ResBrush(live.Recording ? "ThemeCrimsonBrush" : "ThemeAccentTextBrush");
+        BattleMiniTitleText.Text = item?.Title ?? "快速战斗录屏";
+        BattleMiniFpsBadgeText.Text = $"{(int)Math.Round(_vm.EffectiveBattleFps)} FPS";
+
+        BattleMiniLiveRow.Visibility = Visibility.Collapsed;
+        BattleMiniProgressRow.Visibility = Visibility.Collapsed;
+        BattleMiniHintText.Visibility = Visibility.Collapsed;
+
+        if (live.Recording)
+        {
+            BattleMiniLiveRow.Visibility = Visibility.Visible;
+            BattleMiniTimeText.Text = FormatBattleTime(live.ElapsedSec, live.DurationSec);
+            BattleMiniActualFpsText.Text = $"{live.ActualFps.ToString("0.0", CultureInfo.InvariantCulture)} fps";
+            BattleMiniActualFpsText.Foreground = BattleFpsBrush(live.ActualFps, live.TargetFps);
+            BattleMiniDropText.Text = $"丢 {live.DroppedSlots}";
+            BattleMiniDropText.Foreground = ResBrush(live.DroppedSlots > 5 ? "ThemeAmberBrush" : "ThemeTextMutedBrush");
+            BattleMiniSizeText.Text = $"{live.SizeMb.ToString("0", CultureInfo.InvariantCulture)} MB";
+        }
+        else if (ar.Running)
+        {
+            BattleMiniProgressRow.Visibility = Visibility.Visible;
+            var stage = string.IsNullOrWhiteSpace(ar.Stage) ? "执行中…" : ar.Stage;
+            BattleMiniProgressText.Text = $"连录 {ar.CurrentIndex}/{ar.TotalCount} · {stage}";
+        }
+        else if (asm.Running)
+        {
+            BattleMiniProgressRow.Visibility = Visibility.Visible;
+            BattleMiniProgressText.Text = string.IsNullOrWhiteSpace(asm.Stage) ? "正在自动编队…" : asm.Stage;
+        }
+        else
+        {
+            BattleMiniHintText.Visibility = Visibility.Visible;
+            BattleMiniHintText.Text = _vm.StatusBannerIsError
+                ? (_vm.StatusBanner ?? "")
+                : (!string.IsNullOrWhiteSpace(item?.FormationDisplay)
+                    ? item!.FormationDisplay
+                    : "进入纯战斗画面后按快捷键开始无损录制");
+            BattleMiniHintText.Foreground = ResBrush(_vm.StatusBannerIsError ? "ThemeCrimsonBrush" : "ThemeTextSecondaryBrush");
+        }
+
+        if (ar.Running)
+        {
+            BattleMiniStopAutoRunButton.Visibility = Visibility.Visible;
+            BattleMiniStopAutoRunButton.IsEnabled = !ar.Stopping;
+            BattleMiniStopAutoRunLabel.Text = ar.Stopping ? "正在中止连录…" : "中止自动连录";
+            BattleMiniIdleActionsGrid.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            BattleMiniStopAutoRunButton.Visibility = Visibility.Collapsed;
+            BattleMiniIdleActionsGrid.Visibility = Visibility.Visible;
+            BattleMiniRecordButton.Style = recordStyle;
+            BattleMiniRecordButton.IsEnabled = recordEnabled;
+            BattleMiniRecordLabel.Text = recordLabel;
+            BattleMiniRecordShortcutText.Text = capShortcut;
+            BattleMiniMarkButton.Visibility = live.Recording ? Visibility.Visible : Visibility.Collapsed;
+            BattleMiniMarkButton.ToolTip = $"标记难例帧 ({markShortcut})";
+            BattleMiniAssembleButton.Visibility = live.Recording ? Visibility.Collapsed : Visibility.Visible;
+            BattleMiniAssembleButton.IsEnabled = _vm.CanAssembleActiveBattle;
+            BattleMiniAssembleButton.Opacity = _vm.CanAssembleActiveBattle ? 1.0 : 0.45;
+            BattleMiniAssembleButton.ToolTip = $"一键自动编队 ({asmShortcut})";
+            BattleMiniPrevButton.Visibility = live.Recording ? Visibility.Collapsed : Visibility.Visible;
+            BattleMiniNextButton.Visibility = live.Recording ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        if (_vm.IsMiniMode) return;
+
+        // 2. Full Battle Mission Stage
+        BattlePythonWarnBorder.Visibility = state is not null && !state.RecorderPythonReady
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        BattleMissionIndexText.Text = _vm.ActiveBattleIndex.HasValue ? $"#{_vm.ActiveBattleIndex.Value}" : "";
+        BattleMissionIndexText.Foreground = ResBrush(live.Recording ? "ThemeCrimsonBrush" : "ThemeAccentTextBrush");
+        BattleMissionTitleText.Text = item?.Title ?? "自由战斗录制";
+        BattleMissionBossText.Text = item?.Boss ?? "";
+        BattleMissionBossText.ToolTip = item?.Boss;
+
+        BattleRecordButton.Style = recordStyle;
+        BattleRecordButton.IsEnabled = recordEnabled;
+        BattleRecordLabel.Text = recordLabel;
+        BattleRecordShortcutText.Text = capShortcut;
+        BattleRecordDot.Width = live.Recording ? 8 : 8.5;
+        BattleRecordDot.Height = live.Recording ? 8 : 8.5;
+
+        BattleMarkButton.Visibility = live.Recording ? Visibility.Visible : Visibility.Collapsed;
+        BattleMarkLabel.Text = live.MarkedCount > 0 ? $"难例 {live.MarkedCount}" : "标难例";
+        BattleMarkButton.ToolTip = $"在当前帧写入难例标记 ({markShortcut})";
+        BattlePrevButton.Visibility = live.Recording ? Visibility.Collapsed : Visibility.Visible;
+        BattleNextButton.Visibility = live.Recording ? Visibility.Collapsed : Visibility.Visible;
+        BattlePrevButton.IsEnabled = !ar.Running;
+        BattleNextButton.IsEnabled = !ar.Running;
+        BattlePrevButton.ToolTip = $"上一局 ({prevShortcut})";
+        BattleNextButton.ToolTip = $"下一局 ({nextShortcut})";
+
+        // FPS & Duration pill toggles
+        var controlsEnabled = !live.Recording && !ar.Running;
+        var curFps = (int)Math.Round(_vm.EffectiveBattleFps);
+        var curDur = (int)Math.Round(_vm.EffectiveBattleDuration);
+        ApplyPillToggle(BattleFps30Button, BattleFps30Border, BattleFps30Text, curFps == 30, controlsEnabled);
+        ApplyPillToggle(BattleFps10Button, BattleFps10Border, BattleFps10Text, curFps == 10, controlsEnabled);
+        ApplyPillToggle(BattleDur50Button, BattleDur50Border, BattleDur50Text, curDur == 50, controlsEnabled);
+        ApplyPillToggle(BattleDur60Button, BattleDur60Border, BattleDur60Text, curDur == 60, controlsEnabled);
+        ApplyPillToggle(BattleDur0Button, BattleDur0Border, BattleDur0Text, curDur == 0, controlsEnabled);
+
+        if (ar.Running)
+        {
+            BattleStopAutoRunButton.Visibility = Visibility.Visible;
+            BattleStopAutoRunButton.IsEnabled = !ar.Stopping;
+            BattleStopAutoRunLabel.Text = ar.Stopping ? "中止中" : "中止连录";
+            BattleAutoRunButton.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            BattleStopAutoRunButton.Visibility = Visibility.Collapsed;
+            BattleAutoRunButton.Visibility = Visibility.Visible;
+            BattleAutoRunButton.IsEnabled = _vm.CanStartBattleAutoRun;
+            BattleAutoRunLabel.Text = _vm.BattlePendingCount > 0 ? $"自动连录({_vm.BattlePendingCount})" : "自动连录";
+            BattleAutoRunLabel.Foreground = ResBrush(_vm.CanStartBattleAutoRun ? "ThemeAccentTextBrush" : "ThemeTextMutedBrush");
+            BattleAutoRunBorder.Background = ResBrush(_vm.CanStartBattleAutoRun ? "ThemeAccentSoftBrush" : "ThemeSurfaceControlBrush");
+            BattleAutoRunBorder.BorderBrush = ResBrush(_vm.CanStartBattleAutoRun ? "ThemeAccentBrush" : "ThemeHairlineBrush");
+        }
+
+        // Auto-Run card (can co-exist above live telemetry while auto-run is recording)
+        if (ar.Running)
+        {
+            BattleAutoRunCard.Visibility = Visibility.Visible;
+            BattleAutoRunCountText.Text = $"自动连录 {ar.CurrentIndex}/{ar.TotalCount}";
+            BattleAutoRunItemTitleText.Text = ar.ItemTitle;
+            BattleAutoRunStageText.Text = string.IsNullOrWhiteSpace(ar.Stage) ? "正在执行无人值守队列…" : ar.Stage;
+        }
+        else
+        {
+            BattleAutoRunCard.Visibility = Visibility.Collapsed;
+        }
+
+        // Live Telemetry vs Assemble vs Idle Formation card
+        BattleLiveTelemetryCard.Visibility = Visibility.Collapsed;
+        BattleAssembleCard.Visibility = Visibility.Collapsed;
+        BattleFormationCard.Visibility = Visibility.Collapsed;
+
+        if (live.Recording)
+        {
+            BattleLiveTelemetryCard.Visibility = Visibility.Visible;
+            BattleLiveStatusText.Text = live.Stopping ? "正在封装无损 MCAP…" : "正在无损录制 1280×720";
+            BattleLiveTimeText.Text = FormatBattleTime(live.ElapsedSec, live.DurationSec);
+            BattleLiveFpsText.Text = live.ActualFps.ToString("0.0", CultureInfo.InvariantCulture);
+            BattleLiveFpsText.Foreground = BattleFpsBrush(live.ActualFps, live.TargetFps);
+            BattleLiveDupText.Text = $"{(live.DuplicateRate * 100.0).ToString("0.0", CultureInfo.InvariantCulture)}%";
+            BattleLiveDupText.Foreground = ResBrush(live.DuplicateRate > 0.15 ? "ThemeAmberBrush" : "ThemeTextPrimaryBrush");
+            BattleLiveDropText.Text = live.DroppedSlots.ToString(CultureInfo.InvariantCulture);
+            BattleLiveDropText.Foreground = ResBrush(live.DroppedSlots > 5 ? "ThemeAmberBrush" : "ThemeEmeraldBrush");
+            BattleLiveSizeText.Text = $"{live.SizeMb.ToString("0", CultureInfo.InvariantCulture)}M";
+            UpdateBattleLiveProgressBar();
+        }
+        else if (!ar.Running && asm.Running)
+        {
+            BattleAssembleCard.Visibility = Visibility.Visible;
+            BattleAssembleStageText.Text = string.IsNullOrWhiteSpace(asm.Stage) ? "正在扫描并勾选目标阵容…" : asm.Stage;
+        }
+        else if (!ar.Running && item is not null)
+        {
+            BattleFormationCard.Visibility = Visibility.Visible;
+            BattleFormationDisplayText.Visibility = string.IsNullOrWhiteSpace(item.FormationDisplay) ? Visibility.Collapsed : Visibility.Visible;
+            BattleFormationDisplayText.Text = item.FormationDisplay;
+            BattleNoteText.Visibility = string.IsNullOrWhiteSpace(item.Note) ? Visibility.Collapsed : Visibility.Visible;
+            BattleNoteText.Text = item.Note;
+            BattleAssembleButton.Visibility = _vm.AutoFormationReady && item.Formation.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            BattleAssembleButton.ToolTip = $"在游戏「編輯」或「快速編輯」界面调用 BAAS 自动编队 ({asmShortcut})";
+        }
+
+        // 3. Last Recorded QC Review Dock
+        var lastRes = state?.LastResult;
+        if (lastRes is not null && !live.Recording)
+        {
+            BattleReviewDock.Visibility = Visibility.Visible;
+            var statusBrush = ResBrush(lastRes.IsHealthy ? "ThemeEmeraldBrush" : "ThemeAmberBrush");
+            BattleReviewStatusIcon.Text = lastRes.IsHealthy ? "✓" : "!";
+            BattleReviewStatusIcon.Foreground = statusBrush;
+            BattleReviewSampleIdText.Text = lastRes.SampleId;
+            BattleReviewSampleIdText.ToolTip = lastRes.SampleId;
+            BattleDeleteLastButton.IsEnabled = !live.Recording && !ar.Running;
+
+            var hasThumbs = !string.IsNullOrEmpty(lastRes.FirstPreviewPath) || !string.IsNullOrEmpty(lastRes.LastPreviewPath);
+            BattleThumbsGrid.Visibility = hasThumbs ? Visibility.Visible : Visibility.Collapsed;
+            BattleFirstThumbBorder.BorderBrush = statusBrush;
+            BattleLastThumbBorder.BorderBrush = statusBrush;
+            FramePreview.Display(BattleFirstThumbImage, lastRes.FirstPreviewPath, lastRes.RecordedAt);
+            FramePreview.Display(BattleLastThumbImage, lastRes.LastPreviewPath, lastRes.RecordedAt);
+
+            var fpsStr = lastRes.ActualFps.ToString("0.0", CultureInfo.InvariantCulture);
+            var dupStr = (lastRes.DuplicateRate * 100.0).ToString("0.0", CultureInfo.InvariantCulture);
+            BattleReviewStatsText.Text = $"{lastRes.Ticks} 帧 · {fpsStr} fps · 重复 {dupStr}% · 丢 {lastRes.DroppedSlots}";
+            BattleReviewStatsText.Foreground = ResBrush(lastRes.IsHealthy ? "ThemeTextSecondaryBrush" : "ThemeAmberBrush");
+            BattleReviewSizeText.Text = $"{lastRes.SizeMb.ToString("0", CultureInfo.InvariantCulture)} MB";
+        }
+        else
+        {
+            FramePreview.Display(BattleFirstThumbImage, null);
+            FramePreview.Display(BattleLastThumbImage, null);
+            BattleReviewDock.Visibility = Visibility.Collapsed;
+        }
+
+        // 4. Battle Queue Checklist
+        BattleAddCustomButton.IsEnabled = !live.Recording && !ar.Running;
+        UpdateBattleQueue();
+
+        // 5. Battle Footer Bar
+        if (!string.IsNullOrEmpty(_vm.StatusBanner))
+        {
+            BattleStatusBannerRow.Visibility = Visibility.Visible;
+            BattleStatusBannerText.Text = _vm.StatusBanner;
+            BattleStatusBannerDot.Fill = ResBrush(_vm.StatusBannerIsError ? "ThemeCrimsonBrush" : "ThemeAccentTextBrush");
+            BattleStatusBannerText.Foreground = ResBrush(_vm.StatusBannerIsError ? "ThemeCrimsonBrush" : "ThemeTextSecondaryBrush");
+        }
+        else
+        {
+            BattleStatusBannerRow.Visibility = Visibility.Collapsed;
+        }
+        BattleDatasetNameText.Text = _vm.BattleDatasetShortName;
+        BattleDatasetFolderButton.ToolTip = $"切换 MCAP 输出目录：{state?.DatasetRoot ?? ""}";
+        BattleDatasetFolderButton.IsEnabled = !live.Recording && !ar.Running;
+    }
+
+    private void ApplyPillToggle(Button btn, Border bd, TextBlock tb, bool selected, bool enabled)
+    {
+        btn.IsEnabled = enabled;
+        bd.Background = selected ? ResBrush("ThemeAccentBrush") : Brushes.Transparent;
+        tb.Foreground = selected ? Brushes.White : ResBrush("ThemeTextSecondaryBrush");
+        tb.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Medium;
+    }
+
+    private void UpdateBattleQueue()
+    {
+        var items = _vm.BattleState?.Items;
+        BattleQueueContainer.Children.Clear();
+        if (items is not { Count: > 0 })
+        {
+            BattleQueueEmptyPanel.Visibility = Visibility.Visible;
+            BattleQueueScrollViewer.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        BattleQueueEmptyPanel.Visibility = Visibility.Collapsed;
+        BattleQueueScrollViewer.Visibility = Visibility.Visible;
+
+        var activeId = _vm.ActiveBattleItem?.Id;
+        var liveId = _vm.BattleLive.Recording ? _vm.BattleLive.ItemId : null;
+        var busy = _vm.BattleLive.Recording || _vm.BattleAutoRun.Running;
+        var uiFont = (FontFamily)Application.Current.FindResource("UiFont");
+        var monoFont = (FontFamily)Application.Current.FindResource("MonoFont");
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var isActive = activeId == item.Id;
+            var isRec = liveId == item.Id;
+            var rowStatus = isRec ? "error" : (item.Result is { } r ? (r.IsHealthy ? "done" : "warning") : (isActive ? "active" : "pending"));
+
+            var border = new Border
+            {
+                CornerRadius = new CornerRadius(6),
+                Margin = new Thickness(6, 1, 6, 1),
+                Padding = new Thickness(8, 5, 8, 5),
+                Cursor = busy ? Cursors.Arrow : Cursors.Hand,
+                Background = isRec
+                    ? ResBrush("ThemeCrimsonSoftBrush")
+                    : (isActive ? ResBrush("ThemeAccentSoftBrush") : Brushes.Transparent)
+            };
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var glyph = BuildStatusGlyph(rowStatus);
+            Grid.SetColumn(glyph, 0);
+            grid.Children.Add(glyph);
+
+            var idxTb = new TextBlock
+            {
+                Text = $"{i + 1}.",
+                FontFamily = monoFont,
+                FontSize = 11,
+                Foreground = ResBrush("ThemeTextMutedBrush"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            Grid.SetColumn(idxTb, 1);
+            grid.Children.Add(idxTb);
+
+            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontFamily = uiFont,
+                FontSize = 12,
+                FontWeight = isActive ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = item.Recorded ? ResBrush("ThemeTextSecondaryBrush") : ResBrush("ThemeTextPrimaryBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(item.FormationDisplay) ? item.Boss : item.FormationDisplay,
+                FontFamily = uiFont,
+                FontSize = 10,
+                Foreground = ResBrush("ThemeTextMutedBrush"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            Grid.SetColumn(titleStack, 2);
+            grid.Children.Add(titleStack);
+
+            Button? delBtn = null;
+            if (item.Result is { } res)
+            {
+                var rightStack = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(4, 0, 0, 0)
+                };
+                rightStack.Children.Add(new TextBlock
+                {
+                    Text = $"{res.ActualFps.ToString("0", CultureInfo.InvariantCulture)}f · {res.SizeMb.ToString("0", CultureInfo.InvariantCulture)}M",
+                    FontFamily = monoFont,
+                    FontSize = 10,
+                    Foreground = ResBrush(res.IsHealthy ? "ThemeEmeraldBrush" : "ThemeAmberBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 2, 0)
+                });
+                var capturedSampleId = item.SampleId;
+                var capturedItemId = item.Id;
+                delBtn = new Button
+                {
+                    Style = (Style)Application.Current.FindResource("ToolbarIconButton"),
+                    Width = 20,
+                    Height = 20,
+                    IsEnabled = !busy,
+                    Opacity = isActive ? 1.0 : 0.45,
+                    ToolTip = "删除该局录像以便重录",
+                    Content = new Path
+                    {
+                        Data = Geometry.Parse("M 3,3 L 9,9 M 9,3 L 3,9"),
+                        Stroke = ResBrush("ThemeTextMutedBrush"),
+                        StrokeThickness = 1.3,
+                        StrokeStartLineCap = PenLineCap.Round,
+                        Width = 8.5,
+                        Height = 8.5,
+                        Stretch = Stretch.Uniform
+                    }
+                };
+                delBtn.Click += async (_, e) =>
+                {
+                    e.Handled = true;
+                    await _vm.DeleteBattleRecordingAsync(capturedSampleId, capturedItemId);
+                };
+                rightStack.Children.Add(delBtn);
+                Grid.SetColumn(rightStack, 3);
+                grid.Children.Add(rightStack);
+            }
+            else
+            {
+                var durLabel = item.Duration > 0 ? $"{(int)Math.Round(item.Duration)}s" : "手";
+                var pill = new Border
+                {
+                    Background = ResBrush("ThemeSurfaceControlBrush"),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(5, 1.5, 5, 1.5),
+                    Margin = new Thickness(4, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = $"{(int)Math.Round(item.Fps)}f/{durLabel}",
+                        FontFamily = monoFont,
+                        FontSize = 9.5,
+                        Foreground = ResBrush("ThemeTextMutedBrush")
+                    }
+                };
+                Grid.SetColumn(pill, 3);
+                grid.Children.Add(pill);
+            }
+
+            border.Child = grid;
+            var selectId = item.Id;
+            border.MouseEnter += (_, _) =>
+            {
+                if (!isActive && !isRec) border.Background = ResBrush("ThemeSurfaceHoverBrush");
+                if (delBtn is not null) delBtn.Opacity = 1.0;
+            };
+            border.MouseLeave += (_, _) =>
+            {
+                if (!isActive && !isRec) border.Background = Brushes.Transparent;
+                if (delBtn is not null && !isActive) delBtn.Opacity = 0.45;
+            };
+            border.MouseLeftButtonDown += async (_, _) =>
+            {
+                if (!busy) await _vm.SelectBattleItemAsync(selectId);
+            };
+            BattleQueueContainer.Children.Add(border);
+        }
+    }
+
     private void ApplyMiniMode(bool mini)
     {
         if (mini)
@@ -1134,7 +1734,73 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
-    private async void RefreshTasksButton_Click(object sender, RoutedEventArgs e) => await _vm.ReloadTasksAsync();
+    private async void RefreshTasksButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.WorkspaceMode == AppWorkspaceMode.Battle)
+            await _vm.RefreshBattleStateAsync();
+        else
+            await _vm.ReloadTasksAsync();
+    }
+
+    private void ModeTemplateButton_Click(object sender, RoutedEventArgs e) =>
+        _vm.SwitchWorkspaceMode(AppWorkspaceMode.Template);
+
+    private void ModeBattleButton_Click(object sender, RoutedEventArgs e) =>
+        _vm.SwitchWorkspaceMode(AppWorkspaceMode.Battle);
+
+    private async void BattleRecordButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.ToggleBattleRecordingAsync();
+
+    private async void BattleMarkButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.MarkBattleFrameAsync();
+
+    private async void BattlePrevButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.SelectAdjacentBattleItemAsync(-1);
+
+    private async void BattleNextButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.SelectAdjacentBattleItemAsync(1);
+
+    private void BattleFps30Button_Click(object sender, RoutedEventArgs e) => _vm.BattleFpsOverride = 30.0;
+    private void BattleFps10Button_Click(object sender, RoutedEventArgs e) => _vm.BattleFpsOverride = 10.0;
+    private void BattleDur50Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 50.0;
+    private void BattleDur60Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 60.0;
+    private void BattleDur0Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 0.0;
+
+    private async void BattleAssembleButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.AssembleActiveBattleTeamAsync();
+
+    private async void BattleAutoRunButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.StartBattleAutoRunAsync();
+
+    private async void BattleStopAutoRunButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.StopBattleAutoRunAsync();
+
+    private async void BattleDeleteLastButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.BattleState?.LastResult is { } last)
+        {
+            await _vm.DeleteBattleRecordingAsync(last.SampleId, last.ItemId);
+        }
+    }
+
+    private void BattleAddCustomButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_addBattleWindow is not null && _addBattleWindow.IsLoaded)
+        {
+            _addBattleWindow.Activate();
+            return;
+        }
+        _addBattleWindow = new AddBattleWindow(_vm) { Owner = this };
+        WindowPositioner.PositionBesideHudOrClamped(_addBattleWindow, this);
+        _addBattleWindow.Closed += (_, _) => _addBattleWindow = null;
+        _addBattleWindow.Show();
+    }
+
+    private void BattleDatasetFolderButton_Click(object sender, RoutedEventArgs e) =>
+        _vm.ChooseBattleDatasetFolder(this);
+
+    private void BattleOpenDatasetButton_Click(object sender, RoutedEventArgs e) =>
+        _vm.RevealBattleDatasetInExplorer();
     private async void CaptureButton_Click(object sender, RoutedEventArgs e) => await _vm.CaptureCurrentAsync();
     private async void RetakeButton_Click(object sender, RoutedEventArgs e) => await _vm.RetakeLastAsync();
     private void PreviousButton_Click(object sender, RoutedEventArgs e) => _vm.MovePrevious();

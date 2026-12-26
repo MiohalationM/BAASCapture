@@ -74,10 +74,26 @@ Write-Host "==> Publishing Windows native shell (SelfContained=$scFlag)..."
     -o $AppDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed" }
 
-# Bundle shared cross-platform Python backend & stdio MCP server
+# Bundle shared cross-platform Python backend, stdio MCP server, lossless battle MCAP recorder & bridges
 $BackendOut = Join-Path $AppDir "backend"
 New-Item -ItemType Directory -Force -Path $BackendOut | Out-Null
-foreach ($f in @("server.py", "mcp_server.py", "capture_bridge.py", "adb_manager.py", "baas_scanner.py", "image_ops.py", "guides.json")) {
+foreach ($f in @(
+    "server.py",
+    "mcp_server.py",
+    "capture_bridge.py",
+    "adb_manager.py",
+    "baas_scanner.py",
+    "image_ops.py",
+    "guides.json",
+    "battle_manager.py",
+    "battle_worker.py",
+    "battle_autorun.py",
+    "auto_formation_bridge.py",
+    "student_roster_bridge.py",
+    "mcap_ros2_writer.py",
+    "baas_battle_recording_pb2.py",
+    "rawframe.jar"
+)) {
     Copy-Item (Join-Path $RootDir "backend\$f") (Join-Path $BackendOut $f) -Force
 }
 

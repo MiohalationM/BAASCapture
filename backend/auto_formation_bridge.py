@@ -437,6 +437,13 @@ def _emit(payload: Dict[str, Any]) -> None:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     p = argparse.ArgumentParser(description="Isolated auto-formation worker subprocess")
     p.add_argument("--serial", required=True)
     p.add_argument("--adb-path", default="")

@@ -362,6 +362,23 @@ public sealed record BackendConfigResponse(
     [property: JsonPropertyName("resolvedAdbPath")] string ResolvedAdbPath
 );
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum AppWorkspaceMode
+{
+    Template,
+    Battle
+}
+
+public static class AppWorkspaceModeExtensions
+{
+    public static string Title(this AppWorkspaceMode mode) => mode switch
+    {
+        AppWorkspaceMode.Template => "模板",
+        AppWorkspaceMode.Battle => "录屏",
+        _ => "模板"
+    };
+}
+
 public sealed record HUDStateResponse(
     [property: JsonPropertyName("seq")] int Seq,
     [property: JsonPropertyName("repo")] string? Repo,
@@ -369,10 +386,168 @@ public sealed record HUDStateResponse(
     [property: JsonPropertyName("module")] string? Module,
     [property: JsonPropertyName("gapsOnly")] bool? GapsOnly,
     [property: JsonPropertyName("activeKey")] string? ActiveKey,
+    [property: JsonPropertyName("mode")] string? Mode,
     [property: JsonPropertyName("note")] string? Note,
     [property: JsonPropertyName("updatedAt")] string? UpdatedAt,
     [property: JsonPropertyName("plansMtime")] double PlansMtime,
+    [property: JsonPropertyName("battlePlanMtime")] double? BattlePlanMtime,
     [property: JsonPropertyName("git")] GitStatusInfo Git
+);
+
+public sealed record BattleLiveStatus(
+    [property: JsonPropertyName("recording")] bool Recording,
+    [property: JsonPropertyName("stopping")] bool Stopping,
+    [property: JsonPropertyName("itemId")] string? ItemId,
+    [property: JsonPropertyName("sampleId")] string? SampleId,
+    [property: JsonPropertyName("elapsedSec")] double ElapsedSec,
+    [property: JsonPropertyName("durationSec")] double DurationSec,
+    [property: JsonPropertyName("targetFps")] double TargetFps,
+    [property: JsonPropertyName("actualFps")] double ActualFps,
+    [property: JsonPropertyName("ticks")] int Ticks,
+    [property: JsonPropertyName("uniquePng")] int UniquePng,
+    [property: JsonPropertyName("duplicateRate")] double DuplicateRate,
+    [property: JsonPropertyName("droppedSlots")] int DroppedSlots,
+    [property: JsonPropertyName("sizeMb")] double SizeMb,
+    [property: JsonPropertyName("latP50Ms")] double LatP50Ms,
+    [property: JsonPropertyName("markedCount")] int MarkedCount,
+    [property: JsonPropertyName("error")] string? Error
+)
+{
+    public static readonly BattleLiveStatus Idle = new(
+        Recording: false,
+        Stopping: false,
+        ItemId: null,
+        SampleId: null,
+        ElapsedSec: 0,
+        DurationSec: 50,
+        TargetFps: 30,
+        ActualFps: 0,
+        Ticks: 0,
+        UniquePng: 0,
+        DuplicateRate: 0,
+        DroppedSlots: 0,
+        SizeMb: 0,
+        LatP50Ms: 0,
+        MarkedCount: 0,
+        Error: null
+    );
+}
+
+public sealed record BattleRecordingResult(
+    [property: JsonPropertyName("sampleId")] string SampleId,
+    [property: JsonPropertyName("itemId")] string? ItemId,
+    [property: JsonPropertyName("mcapPath")] string McapPath,
+    [property: JsonPropertyName("sampleDir")] string SampleDir,
+    [property: JsonPropertyName("elapsedSec")] double ElapsedSec,
+    [property: JsonPropertyName("ticks")] int Ticks,
+    [property: JsonPropertyName("uniquePng")] int UniquePng,
+    [property: JsonPropertyName("duplicateCount")] int DuplicateCount,
+    [property: JsonPropertyName("duplicateRate")] double DuplicateRate,
+    [property: JsonPropertyName("actualFps")] double ActualFps,
+    [property: JsonPropertyName("targetFps")] double TargetFps,
+    [property: JsonPropertyName("droppedSlots")] int DroppedSlots,
+    [property: JsonPropertyName("sizeMb")] double SizeMb,
+    [property: JsonPropertyName("latP50Ms")] double LatP50Ms,
+    [property: JsonPropertyName("latP95Ms")] double LatP95Ms,
+    [property: JsonPropertyName("jitterP95Ms")] double JitterP95Ms,
+    [property: JsonPropertyName("markedCount")] int MarkedCount,
+    [property: JsonPropertyName("firstPreviewPath")] string FirstPreviewPath,
+    [property: JsonPropertyName("lastPreviewPath")] string LastPreviewPath,
+    [property: JsonPropertyName("recordedAt")] string RecordedAt
+)
+{
+    [JsonIgnore]
+    public bool IsHealthy =>
+        ActualFps >= Math.Max(1.0, TargetFps * 0.90) && DroppedSlots <= 5 && DuplicateRate < 0.25;
+}
+
+public sealed record BattleAssembleStatus(
+    [property: JsonPropertyName("running")] bool Running,
+    [property: JsonPropertyName("itemId")] string? ItemId,
+    [property: JsonPropertyName("stage")] string Stage,
+    [property: JsonPropertyName("message")] string? Message,
+    [property: JsonPropertyName("error")] string? Error,
+    [property: JsonPropertyName("updatedAt")] string? UpdatedAt
+)
+{
+    public static readonly BattleAssembleStatus Idle = new(
+        Running: false,
+        ItemId: null,
+        Stage: "",
+        Message: null,
+        Error: null,
+        UpdatedAt: null
+    );
+}
+
+public sealed record BattleAutoRunStatus(
+    [property: JsonPropertyName("running")] bool Running,
+    [property: JsonPropertyName("stopping")] bool Stopping,
+    [property: JsonPropertyName("itemId")] string? ItemId,
+    [property: JsonPropertyName("itemTitle")] string ItemTitle,
+    [property: JsonPropertyName("currentIndex")] int CurrentIndex,
+    [property: JsonPropertyName("totalCount")] int TotalCount,
+    [property: JsonPropertyName("completedCount")] int CompletedCount,
+    [property: JsonPropertyName("stage")] string Stage,
+    [property: JsonPropertyName("message")] string? Message,
+    [property: JsonPropertyName("error")] string? Error,
+    [property: JsonPropertyName("updatedAt")] string? UpdatedAt
+)
+{
+    public static readonly BattleAutoRunStatus Idle = new(
+        Running: false,
+        Stopping: false,
+        ItemId: null,
+        ItemTitle: "",
+        CurrentIndex: 0,
+        TotalCount: 0,
+        CompletedCount: 0,
+        Stage: "",
+        Message: null,
+        Error: null,
+        UpdatedAt: null
+    );
+}
+
+public sealed record BattleQueueItem(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("boss")] string Boss,
+    [property: JsonPropertyName("battleType")] string BattleType,
+    [property: JsonPropertyName("formation")] List<string> Formation,
+    [property: JsonPropertyName("formationDisplay")] string FormationDisplay,
+    [property: JsonPropertyName("fps")] double Fps,
+    [property: JsonPropertyName("duration")] double Duration,
+    [property: JsonPropertyName("slotCount")] int SlotCount,
+    [property: JsonPropertyName("maxCost")] double MaxCost,
+    [property: JsonPropertyName("tags")] List<string> Tags,
+    [property: JsonPropertyName("note")] string Note,
+    [property: JsonPropertyName("borrow")] string? Borrow,
+    [property: JsonPropertyName("sampleId")] string SampleId,
+    [property: JsonPropertyName("recorded")] bool Recorded,
+    [property: JsonPropertyName("result")] BattleRecordingResult? Result
+);
+
+public sealed record BattleStateResponse(
+    [property: JsonPropertyName("datasetRoot")] string DatasetRoot,
+    [property: JsonPropertyName("server")] string Server,
+    [property: JsonPropertyName("language")] string Language,
+    [property: JsonPropertyName("recorderPythonReady")] bool RecorderPythonReady,
+    [property: JsonPropertyName("recorderPythonPath")] string RecorderPythonPath,
+    [property: JsonPropertyName("autoFormationReady")] bool? AutoFormationReady,
+    [property: JsonPropertyName("autoFormationRepo")] string? AutoFormationRepo,
+    [property: JsonPropertyName("activeItemId")] string? ActiveItemId,
+    [property: JsonPropertyName("planUpdatedAt")] string? PlanUpdatedAt,
+    [property: JsonPropertyName("live")] BattleLiveStatus Live,
+    [property: JsonPropertyName("assemble")] BattleAssembleStatus? Assemble,
+    [property: JsonPropertyName("autorun")] BattleAutoRunStatus? Autorun,
+    [property: JsonPropertyName("lastResult")] BattleRecordingResult? LastResult,
+    [property: JsonPropertyName("items")] List<BattleQueueItem> Items
+);
+
+public sealed record BattleStopResponse(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("stopping")] bool Stopping
 );
 
 public sealed record VerifyReport(

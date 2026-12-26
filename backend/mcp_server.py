@@ -291,6 +291,31 @@ TOOLS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "baas_scan_assistants",
+        "description": "Scan all borrowable Assistant students (STRIKER + SPECIAL) in Quick Formation and cross-reference against unowned Box students (max 1 borrow per squad).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "serial": {"type": "string", "description": "ADB device serial, e.g. 127.0.0.1:16385"},
+                "server": {"type": "string", "default": "Global"},
+                "language": {"type": "string", "default": "zh-tw"},
+                "outputPath": {"type": "string"},
+                "repo": {"type": "string"},
+            },
+            "required": ["serial"],
+        },
+    },
+    {
+        "name": "baas_get_assistants",
+        "description": "Read the last saved borrowable Assistant roster JSON (including covers_unowned intersection).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "outputPath": {"type": "string"},
+            },
+        },
+    },
 ]
 
 
@@ -561,6 +586,42 @@ class MCPDispatcher:
 
         if name == "baas_get_student_roster":
             out_path = str(args.get("outputPath") or os.path.join(self.store.base_dir, "student_roster.json"))
+            if not os.path.isfile(out_path):
+                return {"exists": False, "path": out_path}
+            with open(out_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return {"exists": True, "path": out_path, **data}
+
+        if name == "baas_scan_assistants":
+            repo = ""
+            try:
+                repo = self._repo(args)
+            except Exception:
+                repo = self.default_repo
+            serial = str(args.get("serial") or "").strip()
+            if not serial:
+                raise ValueError("serial is required")
+            out_path = str(args.get("outputPath") or os.path.join(self.store.base_dir, "assistant_roster.json"))
+            roster_path = os.path.join(self.store.base_dir, "student_roster.json")
+            res = student_roster_bridge.scan_assistant_roster(
+                serial=serial,
+                server=str(args.get("server") or "Global"),
+                language=str(args.get("language") or "zh-tw"),
+                repo_root=repo,
+                output_path=out_path,
+                roster_path=roster_path,
+            )
+            return {
+                "ok": True,
+                "savedPath": res.get("savedPath") or out_path,
+                "durationSec": res.get("elapsed_seconds"),
+                "pagesScanned": res.get("pages_scanned"),
+                "summary": res.get("summary") or {},
+                "covers_unowned": res.get("covers_unowned") or [],
+            }
+
+        if name == "baas_get_assistants":
+            out_path = str(args.get("outputPath") or os.path.join(self.store.base_dir, "assistant_roster.json"))
             if not os.path.isfile(out_path):
                 return {"exists": False, "path": out_path}
             with open(out_path, "r", encoding="utf-8") as f:

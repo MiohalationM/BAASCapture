@@ -179,6 +179,137 @@ public sealed class CoreTests
         Assert.Equal("云母", SurfaceMaterial.Mica.Title());
         Assert.Equal("亚克力", SurfaceMaterial.Acrylic.Title());
         Assert.Equal("实色", SurfaceMaterial.Solid.Title());
+        Assert.Equal("模板", AppWorkspaceMode.Template.Title());
+        Assert.Equal("录屏", AppWorkspaceMode.Battle.Title());
+    }
+
+    [Fact]
+    public void BattleStateAndHudResponseDeserializeCleanly()
+    {
+        var hudJson = """
+        {
+          "seq": 3,
+          "repo": "C:\\repo",
+          "locale": "Global_zh-tw",
+          "module": "total_assault",
+          "gapsOnly": false,
+          "activeKey": null,
+          "mode": "battle",
+          "note": "切到录屏",
+          "updatedAt": "2026-12-27T00:00:00Z",
+          "plansMtime": 12.5,
+          "battlePlanMtime": 99.1,
+          "git": { "isGit": true, "branch": "main", "branches": ["main"], "dirtyCount": 0, "dirtyFiles": [] }
+        }
+        """;
+        var hud = JsonSerializer.Deserialize<HUDStateResponse>(hudJson, BackendClient.JsonOptions);
+        Assert.NotNull(hud);
+        Assert.Equal("battle", hud!.Mode);
+        Assert.Equal(99.1, hud.BattlePlanMtime);
+
+        var battleJson = """
+        {
+          "datasetRoot": "D:\\baas_global_capture",
+          "server": "Global",
+          "language": "zh-tw",
+          "recorderPythonReady": true,
+          "recorderPythonPath": "C:\\Python312\\python.exe",
+          "autoFormationReady": true,
+          "autoFormationRepo": "D:\\blue_archive_auto_script",
+          "activeItemId": "d1",
+          "planUpdatedAt": "2026-12-27T00:00:00Z",
+          "live": {
+            "recording": false,
+            "stopping": false,
+            "itemId": null,
+            "sampleId": null,
+            "elapsedSec": 0.0,
+            "durationSec": 50.0,
+            "targetFps": 30.0,
+            "actualFps": 0.0,
+            "ticks": 0,
+            "uniquePng": 0,
+            "duplicateRate": 0.0,
+            "droppedSlots": 0,
+            "sizeMb": 0.0,
+            "latP50Ms": 0.0,
+            "markedCount": 0,
+            "error": null
+          },
+          "assemble": {
+            "running": false,
+            "itemId": "d1",
+            "stage": "",
+            "message": "自动编队完成",
+            "error": null,
+            "updatedAt": "2026-12-27T00:00:00Z"
+          },
+          "autorun": {
+            "running": true,
+            "stopping": false,
+            "itemId": "d1",
+            "itemTitle": "D1 · 油桶蟹 EX",
+            "currentIndex": 1,
+            "totalCount": 5,
+            "completedCount": 0,
+            "stage": "自动编队中",
+            "message": null,
+            "error": null,
+            "updatedAt": "2026-12-27T00:00:00Z"
+          },
+          "lastResult": {
+            "sampleId": "s1",
+            "mcapPath": "D:\\baas_global_capture\\samples\\s1\\s1_0.mcap",
+            "sampleDir": "D:\\baas_global_capture\\samples\\s1",
+            "elapsedSec": 50.0,
+            "ticks": 1500,
+            "uniquePng": 1495,
+            "duplicateCount": 5,
+            "duplicateRate": 0.003,
+            "actualFps": 30.0,
+            "targetFps": 30.0,
+            "droppedSlots": 0,
+            "sizeMb": 1750.5,
+            "latP50Ms": 10.2,
+            "latP95Ms": 14.1,
+            "jitterP95Ms": 1.2,
+            "markedCount": 0,
+            "firstPreviewPath": "",
+            "lastPreviewPath": "",
+            "recordedAt": "2026-12-27T00:00:00Z"
+          },
+          "items": [
+            {
+              "id": "d1",
+              "title": "D1 · 油桶蟹 EX",
+              "boss": "Drumbarka_Extreme_Mock",
+              "battleType": "normal",
+              "formation": ["Aris (Armed)", "Otogi"],
+              "formationDisplay": "临战爱丽丝 · 御伽",
+              "fps": 30.0,
+              "duration": 50.0,
+              "slotCount": 3,
+              "maxCost": 10.0,
+              "tags": ["ta_mock"],
+              "note": "",
+              "borrow": null,
+              "sampleId": "s1",
+              "recorded": true,
+              "result": null
+            }
+          ]
+        }
+        """;
+        var state = JsonSerializer.Deserialize<BattleStateResponse>(battleJson, BackendClient.JsonOptions);
+        Assert.NotNull(state);
+        Assert.True(state!.RecorderPythonReady);
+        Assert.True(state.AutoFormationReady == true);
+        Assert.True(state.Autorun?.Running == true);
+        Assert.NotNull(state.LastResult);
+        Assert.True(state.LastResult!.IsHealthy);
+        Assert.Null(state.LastResult.ItemId);
+        Assert.Single(state.Items);
+        Assert.Equal("d1", state.Items[0].Id);
     }
 
     [Fact]

@@ -217,9 +217,9 @@ public static class EnvironmentSupport
         $"claude mcp add baas-capture -- \"{pythonPath}\" \"{mcpScriptPath}\"";
 
     /// <summary>
-    /// Build a one-line PowerShell command that creates a dedicated lightweight venv with OpenCV + NumPy
+    /// Build a one-line PowerShell command that creates a dedicated lightweight venv with OpenCV + NumPy + Protobuf
     /// inside %LOCALAPPDATA%\BAASCapture\.venv, automatically discovered on retry.
     /// </summary>
     public static string BuildPythonSetupCommand() =>
-        "$venv = Join-Path $env:LOCALAPPDATA 'BAASCapture\\.venv'; if (Get-Command uv -ErrorAction SilentlyContinue) { uv venv $venv; uv pip install --python \"$venv\\Scripts\\python.exe\" opencv-python-headless numpy } else { python -m venv $venv; & \"$venv\\Scripts\\pip.exe\" install -U opencv-python-headless numpy }";
+        "$venv = Join-Path $env:LOCALAPPDATA 'BAASCapture\\.venv'; if (Get-Command uv -ErrorAction SilentlyContinue) { uv venv $venv; uv pip install --python \"$venv\\Scripts\\python.exe\" opencv-python-headless numpy protobuf } else { python -m venv $venv; & \"$venv\\Scripts\\pip.exe\" install -U opencv-python-headless numpy protobuf }";
 }

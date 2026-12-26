@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows;
@@ -83,8 +84,10 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     private BackendClient? _client;
     private DispatcherTimer? _healthTimer;
     private DispatcherTimer? _hudSyncTimer;
+    private DispatcherTimer? _battlePollTimer;
     private int? _lastSeenControlSeq;
     private double _lastSeenPlansMtime;
+    private double _lastSeenBattlePlanMtime;
     private (string Repo, string Locale, string Module) Scope => (RepoRoot, SelectedLocale, SelectedModule);
     private (string, string, string)? _loadedScope;
     private bool _isEditingFrame;
@@ -106,8 +109,18 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     private AppearanceMode _appearanceMode = AppearanceMode.System;
     private SurfaceMaterial _surfaceMaterial = SurfaceMaterial.Mica;
     private bool _autoDimOnUnfocus;
+    private AppWorkspaceMode _workspaceMode = AppWorkspaceMode.Template;
     private bool _isMiniMode;
     private bool _isHudHovered = true;
+
+    // Battle MCAP recorder state
+    private BattleStateResponse? _battleState;
+    private double? _battleFpsOverride;
+    private double? _battleDurationOverride;
+    private bool _isStartingBattle;
+    private bool _wasBattleRecording;
+    private bool _wasBattleAssembling;
+    private bool _wasBattleAutoRunning;
 
     // Backend & Device state
     private bool _backendReady;
@@ -196,6 +209,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         _appearanceMode = saved.AppearanceMode;
         _surfaceMaterial = saved.SurfaceMaterial;
         _autoDimOnUnfocus = saved.AutoDimOnUnfocus;
+        _workspaceMode = saved.WorkspaceMode;
         _shortcuts = saved.Shortcuts ?? new ShortcutMap();
     }
 
@@ -212,8 +226,114 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public AppearanceMode AppearanceMode { get => _appearanceMode; private set => Set(ref _appearanceMode, value); }
     public SurfaceMaterial SurfaceMaterial { get => _surfaceMaterial; private set => Set(ref _surfaceMaterial, value); }
     public bool AutoDimOnUnfocus { get => _autoDimOnUnfocus; private set => Set(ref _autoDimOnUnfocus, value); }
+    public AppWorkspaceMode WorkspaceMode { get => _workspaceMode; private set => Set(ref _workspaceMode, value); }
     public bool IsMiniMode { get => _isMiniMode; private set => Set(ref _isMiniMode, value); }
     public bool IsHudHovered { get => _isHudHovered; private set => Set(ref _isHudHovered, value); }
+
+    public BattleStateResponse? BattleState
+    {
+        get => _battleState;
+        private set
+        {
+            if (Set(ref _battleState, value))
+            {
+                NotifyBattleDerivedProperties();
+            }
+        }
+    }
+
+    public double? BattleFpsOverride
+    {
+        get => _battleFpsOverride;
+        set
+        {
+            if (Set(ref _battleFpsOverride, value))
+            {
+                Notify(nameof(EffectiveBattleFps));
+            }
+        }
+    }
+
+    public double? BattleDurationOverride
+    {
+        get => _battleDurationOverride;
+        set
+        {
+            if (Set(ref _battleDurationOverride, value))
+            {
+                Notify(nameof(EffectiveBattleDuration));
+            }
+        }
+    }
+
+    public bool IsStartingBattle { get => _isStartingBattle; private set => Set(ref _isStartingBattle, value); }
+
+    public BattleLiveStatus BattleLive => BattleState?.Live ?? BattleLiveStatus.Idle;
+    public BattleAssembleStatus BattleAssemble => BattleState?.Assemble ?? BattleAssembleStatus.Idle;
+    public BattleAutoRunStatus BattleAutoRun => BattleState?.Autorun ?? BattleAutoRunStatus.Idle;
+    public bool AutoFormationReady => BattleState?.AutoFormationReady ?? false;
+    public int BattlePendingCount => BattleState?.Items.Count(i => !i.Recorded) ?? 0;
+
+    public bool CanAssembleActiveBattle =>
+        AutoFormationReady
+        && !BattleLive.Recording
+        && !BattleAssemble.Running
+        && !BattleAutoRun.Running
+        && ActiveBattleItem is { Formation.Count: > 0 };
+
+    public bool CanStartBattleAutoRun =>
+        (BattleState?.RecorderPythonReady ?? false)
+        && !BattleLive.Recording
+        && !BattleAssemble.Running
+        && !BattleAutoRun.Running
+        && BattlePendingCount > 0;
+
+    public BattleQueueItem? ActiveBattleItem
+    {
+        get
+        {
+            var items = BattleState?.Items;
+            if (items is not { Count: > 0 }) return null;
+            var activeId = BattleState?.ActiveItemId;
+            if (!string.IsNullOrEmpty(activeId))
+            {
+                var match = items.FirstOrDefault(i => i.Id == activeId);
+                if (match is not null) return match;
+            }
+            return items[0];
+        }
+    }
+
+    public int? ActiveBattleIndex
+    {
+        get
+        {
+            var items = BattleState?.Items;
+            var active = ActiveBattleItem;
+            if (items is null || active is null) return null;
+            var idx = items.FindIndex(i => i.Id == active.Id);
+            return idx >= 0 ? idx + 1 : null;
+        }
+    }
+
+    public int BattleRecordedCount => BattleState?.Items.Count(i => i.Recorded) ?? 0;
+    public int BattleTotalCount => BattleState?.Items.Count ?? 0;
+    public double EffectiveBattleFps => BattleFpsOverride ?? ActiveBattleItem?.Fps ?? 30.0;
+    public double EffectiveBattleDuration => BattleDurationOverride ?? ActiveBattleItem?.Duration ?? 50.0;
+    public double BattleCompletionProgress =>
+        BattleTotalCount > 0 ? (double)BattleRecordedCount / BattleTotalCount : 0.0;
+
+    public string BattleDatasetShortName
+    {
+        get
+        {
+            var root = BattleState?.DatasetRoot;
+            if (string.IsNullOrWhiteSpace(root)) return "未设置目录";
+            var trimmed = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var name = Path.GetFileName(trimmed);
+            return string.IsNullOrWhiteSpace(name) ? root : name;
+        }
+    }
 
     public bool BackendReady { get => _backendReady; private set => Set(ref _backendReady, value); }
     public string BackendStatusText { get => _backendStatusText; private set => Set(ref _backendStatusText, value); }
@@ -335,6 +455,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             AppearanceMode = AppearanceMode,
             SurfaceMaterial = SurfaceMaterial,
             AutoDimOnUnfocus = AutoDimOnUnfocus,
+            WorkspaceMode = WorkspaceMode,
             Shortcuts = Shortcuts
         });
     }
@@ -716,6 +837,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 _ = SyncDevicesOnLaunchAsync();
             }
 
+            _ = RefreshBattleStateAsync();
             StartPollingTimers();
         }
         catch (BackendLaunchException ex)
@@ -817,6 +939,8 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         _healthTimer = null;
         _hudSyncTimer?.Stop();
         _hudSyncTimer = null;
+        _battlePollTimer?.Stop();
+        _battlePollTimer = null;
         _client?.Dispose();
         _client = null;
         _processManager.Stop();
@@ -866,6 +990,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         {
             _lastSeenControlSeq = state.Seq;
             _lastSeenPlansMtime = state.PlansMtime;
+            _lastSeenBattlePlanMtime = state.BattlePlanMtime ?? 0.0;
             return;
         }
 
@@ -882,6 +1007,19 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                     RecentRepos = EnvironmentSupport.UpdateRecentRepos(RecentRepos, norm);
                     changedRepo = true;
                 }
+            }
+
+            if (string.Equals(state.Mode, "battle", StringComparison.OrdinalIgnoreCase)
+                && !BattleLive.Recording
+                && !BattleAutoRun.Running)
+            {
+                WorkspaceMode = AppWorkspaceMode.Battle;
+            }
+            else if (string.Equals(state.Mode, "template", StringComparison.OrdinalIgnoreCase)
+                && !BattleLive.Recording
+                && !BattleAutoRun.Running)
+            {
+                WorkspaceMode = AppWorkspaceMode.Template;
             }
 
             var changedLocaleOrMod = false;
@@ -901,6 +1039,19 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             }
             SavePreferences();
 
+            if (WorkspaceMode == AppWorkspaceMode.Battle)
+            {
+                await RefreshBattleStateAsync();
+                _lastSeenControlSeq = state.Seq;
+                _lastSeenPlansMtime = state.PlansMtime;
+                _lastSeenBattlePlanMtime = state.BattlePlanMtime ?? _lastSeenBattlePlanMtime;
+                if (!string.IsNullOrWhiteSpace(state.Note))
+                {
+                    ShowBanner(state.Note, isError: false);
+                }
+                return;
+            }
+
             if (changedRepo)
                 await ReloadRepoAndSessionAsync();
             else if (changedLocaleOrMod)
@@ -911,6 +1062,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
             if (TaskRevision == previousRevision || Scope != _loadedScope) return;
             _lastSeenControlSeq = state.Seq;
             _lastSeenPlansMtime = state.PlansMtime;
+            _lastSeenBattlePlanMtime = state.BattlePlanMtime ?? _lastSeenBattlePlanMtime;
             if (!string.IsNullOrWhiteSpace(state.ActiveKey))
             {
                 SelectTask(state.ActiveKey);
@@ -920,6 +1072,16 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 ShowBanner(state.Note, isError: false);
             }
             return;
+        }
+
+        if (state.BattlePlanMtime is { } bm && Math.Abs(bm - _lastSeenBattlePlanMtime) > 1e-6)
+        {
+            _lastSeenBattlePlanMtime = bm;
+            await RefreshBattleStateAsync();
+            if (WorkspaceMode == AppWorkspaceMode.Battle)
+            {
+                ShowBanner("已同步战斗录屏清单", isError: false);
+            }
         }
 
         if (state.PlansMtime != _lastSeenPlansMtime && HasValidRepo)
@@ -1204,6 +1366,48 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
 
     public void HandleHotKey(HotKeyAction action)
     {
+        if (WorkspaceMode == AppWorkspaceMode.Battle)
+        {
+            switch (action)
+            {
+                case HotKeyAction.Capture:
+                    _ = ToggleBattleRecordingAsync();
+                    break;
+                case HotKeyAction.RetakeLast:
+                    if (BattleLive.Recording)
+                    {
+                        _ = MarkBattleFrameAsync();
+                    }
+                    else
+                    {
+                        ShowBanner("录屏中按此键可标记难例帧；删掉重录请点卡片按钮", isError: false);
+                    }
+                    break;
+                case HotKeyAction.SkipNext:
+                    if (!BattleLive.Recording && !BattleAutoRun.Running)
+                    {
+                        _ = SelectAdjacentBattleItemAsync(1);
+                    }
+                    break;
+                case HotKeyAction.PreviousItem:
+                    if (!BattleLive.Recording && !BattleAutoRun.Running)
+                    {
+                        _ = SelectAdjacentBattleItemAsync(-1);
+                    }
+                    break;
+                case HotKeyAction.ToggleLoupe:
+                    if (!BattleLive.Recording && !BattleAssemble.Running && !BattleAutoRun.Running)
+                    {
+                        _ = AssembleActiveBattleTeamAsync();
+                    }
+                    break;
+                case HotKeyAction.ToggleHud:
+                    OnToggleHudVisibility?.Invoke();
+                    break;
+            }
+            return;
+        }
+
         switch (action)
         {
             case HotKeyAction.Capture:
@@ -1225,6 +1429,457 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 OnToggleHudVisibility?.Invoke();
                 break;
         }
+    }
+
+    // MARK: - Battle MCAP Recorder Mode
+
+    public void SwitchWorkspaceMode(AppWorkspaceMode mode)
+    {
+        if (BattleLive.Recording || BattleAutoRun.Running)
+        {
+            ShowBanner("请先停止当前录屏或自动连录再切换模式", isError: true);
+            return;
+        }
+        if (WorkspaceMode == mode) return;
+        if (mode == AppWorkspaceMode.Battle && ShowLoupe)
+        {
+            CloseLoupe();
+        }
+        WorkspaceMode = mode;
+        SavePreferences();
+        if (mode == AppWorkspaceMode.Battle)
+        {
+            _ = RefreshBattleStateAsync();
+        }
+    }
+
+    public async Task RefreshBattleStateAsync()
+    {
+        if (_client is null) return;
+        try
+        {
+            var st = await _client.BattleStateAsync(RepoRoot);
+            var previouslyRecording = _wasBattleRecording;
+            var previouslyAssembling = _wasBattleAssembling;
+            var previouslyAutoRunning = _wasBattleAutoRunning;
+            var nowAssembling = st.Assemble?.Running ?? false;
+            var nowAutoRunning = st.Autorun?.Running ?? false;
+
+            BattleState = st;
+            _wasBattleRecording = st.Live.Recording;
+            _wasBattleAssembling = nowAssembling;
+            _wasBattleAutoRunning = nowAutoRunning;
+
+            if (st.Live.Recording || nowAssembling || nowAutoRunning)
+            {
+                EnsureBattlePollTimer();
+            }
+            else
+            {
+                StopBattlePollTimer();
+            }
+
+            if (previouslyRecording && !st.Live.Recording && !nowAutoRunning)
+            {
+                if (!string.IsNullOrEmpty(st.Live.Error))
+                {
+                    if (SoundEnabled) SoundFeedback.PlayWarning();
+                    ShowBanner($"录屏异常：{st.Live.Error}", isError: true);
+                }
+                else if (st.LastResult is { } last)
+                {
+                    if (SoundEnabled) SoundFeedback.PlayShutter();
+                    OnCaptureFlash?.Invoke(last.IsHealthy ? CaptureResult.Saved : CaptureResult.Warning);
+                    var warnSuffix = last.IsHealthy ? "" : "（有掉帧/重复偏高，建议检查）";
+                    var fpsText = last.ActualFps.ToString("0.0", CultureInfo.InvariantCulture);
+                    ShowBanner($"已保存 {last.Ticks} 帧 · {fpsText} fps · 丢 {last.DroppedSlots}{warnSuffix}", isError: false);
+                }
+            }
+
+            if (previouslyAssembling && !nowAssembling && st.Assemble is { } asm)
+            {
+                if (!string.IsNullOrEmpty(asm.Error))
+                {
+                    if (SoundEnabled) SoundFeedback.PlayWarning();
+                    ShowBanner($"自动编队失败：{asm.Error}", isError: true);
+                }
+                else if (!string.IsNullOrEmpty(asm.Message))
+                {
+                    if (SoundEnabled) SoundFeedback.PlayStep();
+                    OnCaptureFlash?.Invoke(CaptureResult.Saved);
+                    ShowBanner(asm.Message, isError: false);
+                }
+            }
+
+            if (previouslyAutoRunning && !nowAutoRunning && st.Autorun is { } ar)
+            {
+                if (!string.IsNullOrEmpty(ar.Error))
+                {
+                    if (SoundEnabled) SoundFeedback.PlayWarning();
+                    ShowBanner($"自动连录中止：{ar.Error}", isError: true);
+                }
+                else if (!string.IsNullOrEmpty(ar.Message))
+                {
+                    if (SoundEnabled) SoundFeedback.PlayShutter();
+                    OnCaptureFlash?.Invoke(CaptureResult.Saved);
+                    ShowBanner(ar.Message, isError: false);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (WorkspaceMode == AppWorkspaceMode.Battle)
+            {
+                ShowBanner($"读取录屏状态失败：{ex.Message}", isError: true);
+            }
+        }
+    }
+
+    private void EnsureBattlePollTimer()
+    {
+        if (_battlePollTimer is not null) return;
+        _battlePollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        _battlePollTimer.Tick += async (_, _) => await RefreshBattleStateAsync();
+        _battlePollTimer.Start();
+    }
+
+    private void StopBattlePollTimer()
+    {
+        _battlePollTimer?.Stop();
+        _battlePollTimer = null;
+    }
+
+    public async Task ToggleBattleRecordingAsync()
+    {
+        if (BattleLive.Recording)
+            await StopBattleRecordingAsync();
+        else
+            await StartBattleRecordingAsync();
+    }
+
+    public async Task StartBattleRecordingAsync()
+    {
+        if (_client is null || IsStartingBattle || BattleLive.Recording || BattleAssemble.Running || BattleAutoRun.Running)
+            return;
+
+        if (string.IsNullOrWhiteSpace(SelectedSerial) || !DeviceHealth.Connected)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner("未连接 ADB 设备", isError: true);
+            OnOpenDevicePopoverRequested?.Invoke();
+            return;
+        }
+        if (!DeviceHealth.ResolutionOk)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner($"分辨率非 1280×720（当前 {DeviceHealth.Width}×{DeviceHealth.Height}）", isError: true);
+            return;
+        }
+
+        IsStartingBattle = true;
+        if (SoundEnabled) SoundFeedback.PlayShutter();
+        try
+        {
+            var st = await _client.BattleStartAsync(
+                repoRoot: RepoRoot,
+                serial: SelectedSerial,
+                itemId: ActiveBattleItem?.Id,
+                fps: EffectiveBattleFps,
+                duration: EffectiveBattleDuration
+            );
+            BattleState = st;
+            _wasBattleRecording = st.Live.Recording;
+            StatusBanner = null;
+            StatusBannerIsError = false;
+            EnsureBattlePollTimer();
+        }
+        catch (Exception ex)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner($"启动录屏失败：{ex.Message}", isError: true);
+        }
+        finally
+        {
+            IsStartingBattle = false;
+        }
+    }
+
+    public async Task StopBattleRecordingAsync()
+    {
+        if (_client is null || !BattleLive.Recording) return;
+        try
+        {
+            await _client.BattleStopAsync();
+            ShowBanner("正在停止并封装无损 MCAP…", isError: false);
+            EnsureBattlePollTimer();
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"停止失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task MarkBattleFrameAsync()
+    {
+        if (_client is null || !BattleLive.Recording) return;
+        try
+        {
+            var res = await _client.BattleMarkAsync();
+            if (res.Ok)
+            {
+                if (SoundEnabled) SoundFeedback.PlayStep();
+                ShowBanner("已标记当前帧为难例", isError: false);
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"标记失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task AssembleActiveBattleTeamAsync()
+    {
+        if (_client is null || BattleLive.Recording || BattleAssemble.Running || BattleAutoRun.Running) return;
+        var item = ActiveBattleItem;
+        if (item is null || item.Formation.Count == 0)
+        {
+            ShowBanner("当前局未填写阵容，无法自动编队", isError: true);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(SelectedSerial) || !DeviceHealth.Connected)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner("未连接 ADB 设备", isError: true);
+            OnOpenDevicePopoverRequested?.Invoke();
+            return;
+        }
+        if (!DeviceHealth.ResolutionOk)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner($"分辨率非 1280×720（当前 {DeviceHealth.Width}×{DeviceHealth.Height}）", isError: true);
+            return;
+        }
+        try
+        {
+            var st = await _client.BattleAssembleAsync(
+                repoRoot: RepoRoot,
+                serial: SelectedSerial,
+                itemId: item.Id
+            );
+            BattleState = st;
+            _wasBattleAssembling = st.Assemble?.Running ?? false;
+            StatusBanner = null;
+            StatusBannerIsError = false;
+            EnsureBattlePollTimer();
+        }
+        catch (Exception ex)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner($"自动编队失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task StartBattleAutoRunAsync()
+    {
+        if (_client is null || !CanStartBattleAutoRun) return;
+        if (string.IsNullOrWhiteSpace(SelectedSerial) || !DeviceHealth.Connected)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner("未连接 ADB 设备", isError: true);
+            OnOpenDevicePopoverRequested?.Invoke();
+            return;
+        }
+        if (!DeviceHealth.ResolutionOk)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner($"分辨率非 1280×720（当前 {DeviceHealth.Width}×{DeviceHealth.Height}）", isError: true);
+            return;
+        }
+        try
+        {
+            var st = await _client.BattleAutoRunStartAsync(
+                repoRoot: RepoRoot,
+                serial: SelectedSerial,
+                fps: BattleFpsOverride,
+                duration: BattleDurationOverride
+            );
+            BattleState = st;
+            _wasBattleAutoRunning = st.Autorun?.Running ?? false;
+            StatusBanner = null;
+            StatusBannerIsError = false;
+            EnsureBattlePollTimer();
+        }
+        catch (Exception ex)
+        {
+            if (SoundEnabled) SoundFeedback.PlayWarning();
+            ShowBanner($"启动自动连录失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task StopBattleAutoRunAsync()
+    {
+        if (_client is null || !BattleAutoRun.Running) return;
+        try
+        {
+            await _client.BattleAutoRunStopAsync();
+            ShowBanner("正在安全中止自动连录…", isError: false);
+            EnsureBattlePollTimer();
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"中止失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task SelectBattleItemAsync(string itemId)
+    {
+        if (_client is null || BattleLive.Recording || BattleAutoRun.Running) return;
+        BattleFpsOverride = null;
+        BattleDurationOverride = null;
+        try
+        {
+            BattleState = await _client.BattleSelectAsync(RepoRoot, itemId);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner(ex.Message, isError: true);
+        }
+    }
+
+    public async Task SelectAdjacentBattleItemAsync(int delta)
+    {
+        var items = BattleState?.Items;
+        if (items is not { Count: > 0 }) return;
+        var activeId = ActiveBattleItem?.Id;
+        var curIdx = activeId is not null ? items.FindIndex(i => i.Id == activeId) : 0;
+        if (curIdx < 0) curIdx = 0;
+        var nextIdx = (curIdx + delta + items.Count) % items.Count;
+        await SelectBattleItemAsync(items[nextIdx].Id);
+        if (SoundEnabled) SoundFeedback.PlayStep();
+    }
+
+    public async Task DeleteBattleRecordingAsync(string sampleId, string? itemId)
+    {
+        if (_client is null || BattleLive.Recording || BattleAutoRun.Running) return;
+        try
+        {
+            BattleState = await _client.BattleDeleteAsync(RepoRoot, sampleId, itemId);
+            if (SoundEnabled) SoundFeedback.PlayStep();
+            ShowBanner($"已删除 {sampleId}，可直接重录", isError: false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"删除失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task AddCustomBattleItemAsync(
+        string title,
+        string boss,
+        string formationDisplay,
+        string formationEn,
+        string borrow,
+        double fps,
+        double duration,
+        string note)
+    {
+        if (_client is null) return;
+        var payload = new Dictionary<string, object?>
+        {
+            ["title"] = title,
+            ["boss"] = boss,
+            ["battleType"] = "normal",
+            ["formation"] = formationEn,
+            ["formationDisplay"] = formationDisplay,
+            ["fps"] = fps,
+            ["duration"] = duration,
+            ["tags"] = new[] { "ta_mock", "global_focus", "pure_combat" },
+            ["note"] = note
+        };
+        var cleanBorrow = borrow.Trim();
+        if (!string.IsNullOrEmpty(cleanBorrow))
+        {
+            payload["borrow"] = cleanBorrow;
+        }
+        try
+        {
+            BattleState = await _client.BattleUpdatePlanAsync(RepoRoot, upsertItem: payload);
+            BattleFpsOverride = null;
+            BattleDurationOverride = null;
+            ShowBanner($"已添加 {title}", isError: false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"添加失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public void ChooseBattleDatasetFolder(Window? owner = null)
+    {
+        if (BattleLive.Recording || BattleAutoRun.Running) return;
+        var dlg = new OpenFolderDialog
+        {
+            Title = "选择战斗 MCAP 输出目录",
+            Multiselect = false
+        };
+        var current = BattleState?.DatasetRoot;
+        if (!string.IsNullOrWhiteSpace(current) && Directory.Exists(current))
+        {
+            dlg.InitialDirectory = current;
+        }
+        var ok = owner is not null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+        if (ok == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
+        {
+            _ = UpdateBattleDatasetFolderAsync(dlg.FolderName);
+        }
+    }
+
+    private async Task UpdateBattleDatasetFolderAsync(string folderPath)
+    {
+        if (_client is null) return;
+        try
+        {
+            BattleState = await _client.BattleUpdatePlanAsync(RepoRoot, datasetRoot: folderPath);
+            ShowBanner($"已切换输出目录 {BattleDatasetShortName}", isError: false);
+        }
+        catch (Exception ex)
+        {
+            ShowBanner(ex.Message, isError: true);
+        }
+    }
+
+    public void RevealBattleDatasetInExplorer()
+    {
+        var root = BattleState?.DatasetRoot;
+        if (string.IsNullOrWhiteSpace(root)) return;
+        try
+        {
+            Directory.CreateDirectory(root);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{root}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"打开目录失败：{ex.Message}", isError: true);
+        }
+    }
+
+    private void NotifyBattleDerivedProperties()
+    {
+        Notify(nameof(BattleLive));
+        Notify(nameof(BattleAssemble));
+        Notify(nameof(BattleAutoRun));
+        Notify(nameof(AutoFormationReady));
+        Notify(nameof(BattlePendingCount));
+        Notify(nameof(CanAssembleActiveBattle));
+        Notify(nameof(CanStartBattleAutoRun));
+        Notify(nameof(ActiveBattleItem));
+        Notify(nameof(ActiveBattleIndex));
+        Notify(nameof(BattleRecordedCount));
+        Notify(nameof(BattleTotalCount));
+        Notify(nameof(EffectiveBattleFps));
+        Notify(nameof(EffectiveBattleDuration));
+        Notify(nameof(BattleCompletionProgress));
+        Notify(nameof(BattleDatasetShortName));
     }
 
     public void SelectTask(string key)

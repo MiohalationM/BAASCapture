@@ -29,6 +29,19 @@ BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKER_SCRIPT = os.path.join(BACKEND_DIR, "battle_worker.py")
 FORMATION_WORKER_SCRIPT = os.path.join(BACKEND_DIR, "auto_formation_bridge.py")
 
+_SUBPROCESS_KWARGS: Dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if sys.platform == "win32"
+    else {}
+)
+
+
+def _utf8_env() -> Dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
 
 def _safe_slug(raw: str, fallback: str = "battle") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", (raw or "").strip().lower()).strip("_")
@@ -54,14 +67,22 @@ def _python_has_battle_deps(py_path: str) -> bool:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=3.0,
+            **_SUBPROCESS_KWARGS,
         )
         return res.returncode == 0
     except Exception:
         return False
 
 
-def discover_recorder_python(repo_root: str = "") -> Optional[str]:
+def _recorder_python_candidates(repo_root: str = "", platform: Optional[str] = None) -> List[str]:
+    plat = platform or sys.platform
     home = os.path.expanduser("~")
+    is_win = plat == "win32"
+    venv_bins = (["Scripts", "python.exe"],) if is_win else (["bin", "python"], ["bin", "python3"])
+
+    def _venv_paths(venv_dir: str) -> List[str]:
+        return [os.path.join(venv_dir, *parts) for parts in venv_bins]
+
     candidates: List[str] = []
     env_py = os.environ.get("BAAS_RECORDER_PYTHON", "").strip()
     if env_py:
@@ -69,22 +90,32 @@ def discover_recorder_python(repo_root: str = "") -> Optional[str]:
     candidates.append(sys.executable)
 
     if repo_root:
-        parent = os.path.dirname(os.path.abspath(os.path.expanduser(repo_root)))
-        candidates.extend([
-            os.path.join(parent, "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv", "bin", "python"),
-            os.path.join(parent, "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv", "bin", "python3"),
-        ])
+        norm_repo = os.path.abspath(os.path.expanduser(repo_root))
+        parent = os.path.dirname(norm_repo)
+        candidates.extend(_venv_paths(os.path.join(parent, "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(norm_repo, ".venv")))
 
-    candidates.extend([
-        os.path.join(home, "Projects", "BAAlis", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv", "bin", "python"),
-        os.path.join(home, "Projects", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv", "bin", "python"),
-        os.path.join(home, "Library", "Application Support", "BAASCapture", ".venv", "bin", "python"),
-        "/opt/homebrew/bin/python3",
-        "/usr/local/bin/python3",
-    ])
+    if is_win:
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        candidates.extend(_venv_paths(os.path.join(local_app, "BAASCapture", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(home, "Projects", "BAAlis", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(home, "Projects", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+    elif plat == "darwin":
+        candidates.extend(_venv_paths(os.path.join(home, "Projects", "BAAlis", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(home, "Projects", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(home, "Library", "Application Support", "BAASCapture", ".venv")))
+        candidates.extend(["/opt/homebrew/bin/python3", "/usr/local/bin/python3"])
+    else:
+        candidates.extend(_venv_paths(os.path.join(home, "Projects", "BAAlis", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(home, "Projects", "BAAS_Cpp", "apps", "tools", "battle_recorder", "python", ".venv")))
+        candidates.extend(_venv_paths(os.path.join(home, ".local", "share", "BAASCapture", ".venv")))
 
+    return candidates
+
+
+def discover_recorder_python(repo_root: str = "") -> Optional[str]:
     seen = set()
-    for cand in candidates:
+    for cand in _recorder_python_candidates(repo_root):
         if not cand:
             continue
         norm = os.path.abspath(cand)
@@ -101,7 +132,10 @@ def default_battle_dataset_root(repo_root: str = "") -> str:
         parent = os.path.dirname(os.path.abspath(os.path.expanduser(repo_root)))
         if os.path.isdir(parent):
             return os.path.join(parent, "baas_global_capture")
-    return os.path.expanduser("~/Projects/BAAlis/baas_global_capture")
+    baalis_dir = os.path.expanduser("~/Projects/BAAlis")
+    if os.path.isdir(baalis_dir):
+        return os.path.join(baalis_dir, "baas_global_capture")
+    return os.path.join(os.path.expanduser("~"), "baas_global_capture")
 
 
 class BattleRecorderManager:
@@ -466,7 +500,11 @@ class BattleRecorderManager:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     bufsize=1,
+                    env=_utf8_env(),
+                    **_SUBPROCESS_KWARGS,
                 )
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
@@ -626,7 +664,11 @@ class BattleRecorderManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
+            env=_utf8_env(),
+            **_SUBPROCESS_KWARGS,
         )
 
         with self._lock:
@@ -764,6 +806,7 @@ class BattleRecorderManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5.0,
+                **_SUBPROCESS_KWARGS,
             )
 
         results = self._load_results()
@@ -802,7 +845,11 @@ class BattleRecorderManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
+            env=_utf8_env(),
+            **_SUBPROCESS_KWARGS,
         )
         with self._lock:
             self._autorun_assemble_proc = proc
@@ -904,7 +951,11 @@ class BattleRecorderManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             bufsize=1,
+            env=_utf8_env(),
+            **_SUBPROCESS_KWARGS,
         )
         with self._lock:
             self._proc = proc
