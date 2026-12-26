@@ -11,6 +11,10 @@ import datetime
 import importlib.util
 import json
 import os
+
+# Prevent OpenBLAS / OpenMP worker threads inside long-lived server.py from deadlocking macOS fork()
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 import re
 import shutil
 import subprocess
@@ -28,6 +32,7 @@ if BACKEND_DIR not in sys.path:
 
 import adb_manager  # noqa: E402
 import baas_scanner  # noqa: E402
+import battle_manager  # noqa: E402
 
 _IMAGE_OPS_MOD = None
 
@@ -151,16 +156,17 @@ class SessionStore:
 
     def load_hud_control(self) -> Dict[str, Any]:
         if not os.path.isfile(self.hud_state_path):
-            return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
+            return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "mode": None, "updatedAt": None}
         try:
             with open(self.hud_state_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 data.setdefault("seq", 0)
+                data.setdefault("mode", None)
                 return data
         except Exception:
             pass
-        return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "updatedAt": None}
+        return {"seq": 0, "repo": None, "locale": None, "module": None, "gapsOnly": None, "mode": None, "updatedAt": None}
 
     @contextmanager
     def edit_session(self, locale: str, module_id: str):
@@ -206,6 +212,7 @@ class SessionStore:
         gaps_only: Optional[bool] = None,
         active_key: Optional[str] = None,
         note: Optional[str] = None,
+        mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         cur = self.load_hud_control()
         cur["seq"] = int(cur.get("seq", 0)) + 1
@@ -218,6 +225,8 @@ class SessionStore:
             cur["module"] = module
         if gaps_only is not None:
             cur["gapsOnly"] = bool(gaps_only)
+        if mode is not None and mode in ("template", "battle"):
+            cur["mode"] = mode
         cur["activeKey"] = active_key
         if note is not None:
             cur["note"] = note
@@ -227,6 +236,15 @@ class SessionStore:
             json.dump(cur, f, ensure_ascii=False, indent=2)
         os.replace(tmp, self.hud_state_path)
         return cur
+
+    def battle_plan_mtime(self) -> float:
+        p = os.path.join(self.base_dir, "battle_plan.json")
+        if os.path.isfile(p):
+            try:
+                return round(os.path.getmtime(p), 3)
+            except OSError:
+                pass
+        return 0.0
 
     def latest_plans_mtime(self) -> float:
         latest = 0.0
@@ -387,7 +405,8 @@ class AppContext:
     def __init__(self, default_repo: str, sessions_root: str):
         self.default_repo = os.path.abspath(default_repo) if default_repo else ""
         self.store = SessionStore(sessions_root)
-        self.allowed_image_roots = [os.path.abspath(sessions_root)]
+        self.battle = battle_manager.BattleRecorderManager(self.store.base_dir, default_repo=self.default_repo)
+        self.allowed_image_roots = [os.path.abspath(sessions_root), os.path.abspath(self.battle.previews_root)]
         self.last_frame = None
         self._git_lock = threading.Lock()
         self._hud_git: Optional[Tuple[str, float, Dict[str, Any]]] = None
@@ -398,6 +417,7 @@ class AppContext:
             self.default_repo = cfg["lastRepo"]
         if self.default_repo:
             self.register_repo(self.default_repo)
+            self.battle.default_repo = self.default_repo
 
     def hud_git_status(self, repo: str, allow_cached: bool) -> Dict[str, Any]:
         """Only periodic HUD polls may reuse a snapshot. Checkout always checks live status."""
@@ -631,12 +651,19 @@ def make_handler(ctx: AppContext):
                             "module": ctrl.get("module"),
                             "gapsOnly": ctrl.get("gapsOnly"),
                             "activeKey": ctrl.get("activeKey"),
+                            "mode": ctrl.get("mode"),
                             "note": ctrl.get("note"),
                             "updatedAt": ctrl.get("updatedAt"),
                             "plansMtime": ctx.store.latest_plans_mtime(),
+                            "battlePlanMtime": ctx.store.battle_plan_mtime(),
                             "git": ctx.hud_git_status(repo, allow_cached=q.get("git") == "cached"),
                         },
                     )
+                    return
+
+                if route == "/battle/state":
+                    repo = ctx.register_repo(q.get("repo", ctx.default_repo))
+                    self._send_json(200, ctx.battle.get_state(repo_root=repo))
                     return
 
                 if route == "/repo/git":
@@ -789,8 +816,110 @@ def make_handler(ctx: AppContext):
                         gaps_only=body.get("gapsOnly"),
                         active_key=body.get("activeKey"),
                         note=body.get("note"),
+                        mode=body.get("mode"),
                     )
                     self._send_json(200, {"ok": True, "control": ctrl})
+                    return
+
+                if route == "/battle/plan":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    if isinstance(body.get("upsertItem"), dict):
+                        ctx.battle.upsert_item(body["upsertItem"])
+                    else:
+                        ctx.battle.save_plan(
+                            items=body.get("items"),
+                            dataset_root=body.get("datasetRoot"),
+                            server=body.get("server"),
+                            language=body.get("language"),
+                        )
+                    self._send_json(200, ctx.battle.get_state(repo_root=repo))
+                    return
+
+                if route == "/battle/select":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    item_id = str(body.get("itemId", "")).strip()
+                    if item_id:
+                        ctx.battle.select_item(item_id)
+                    self._send_json(200, ctx.battle.get_state(repo_root=repo))
+                    return
+
+                if route == "/battle/start":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    serial = str(body.get("serial", "")).strip()
+                    item_id = body.get("itemId")
+                    fps_ov = body.get("fps")
+                    dur_ov = body.get("duration")
+                    state = ctx.battle.start_recording(
+                        serial=serial,
+                        adb_path=adb_manager.find_adb_binary(),
+                        item_id=str(item_id) if item_id else None,
+                        fps_override=float(fps_ov) if fps_ov is not None else None,
+                        duration_override=float(dur_ov) if dur_ov is not None else None,
+                        repo_root=repo,
+                    )
+                    self._send_json(200, state)
+                    return
+
+                if route == "/battle/stop":
+                    res = ctx.battle.stop_recording()
+                    self._send_json(200, res)
+                    return
+
+                if route == "/battle/mark":
+                    res = ctx.battle.mark_frame()
+                    self._send_json(200, res)
+                    return
+
+                if route == "/battle/assemble":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    serial = str(body.get("serial", "")).strip()
+                    item_id = body.get("itemId")
+                    state = ctx.battle.start_auto_formation(
+                        serial=serial,
+                        adb_path=adb_manager.find_adb_binary(),
+                        item_id=str(item_id) if item_id else None,
+                        repo_root=repo,
+                    )
+                    self._send_json(200, state)
+                    return
+
+                if route == "/battle/autorun/start":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    serial = str(body.get("serial", "")).strip()
+                    item_ids = body.get("itemIds")
+                    fps_ov = body.get("fps")
+                    dur_ov = body.get("duration")
+                    reenter_last = bool(body.get("reenterAfterLast", True))
+                    state = ctx.battle.start_autorun(
+                        serial=serial,
+                        adb_path=adb_manager.find_adb_binary(),
+                        item_ids=list(item_ids) if isinstance(item_ids, list) else None,
+                        fps_override=float(fps_ov) if fps_ov is not None else None,
+                        duration_override=float(dur_ov) if dur_ov is not None else None,
+                        repo_root=repo,
+                        reenter_after_last=reenter_last,
+                    )
+                    self._send_json(200, state)
+                    return
+
+                if route == "/battle/autorun/stop":
+                    res = ctx.battle.stop_autorun()
+                    self._send_json(200, res)
+                    return
+
+                if route == "/battle/delete":
+                    repo = ctx.register_repo(str(body.get("repo", ctx.default_repo)))
+                    sample_id = str(body.get("sampleId", "")).strip()
+                    item_id = body.get("itemId")
+                    if not sample_id:
+                        self._send_json(400, {"error": "缺少 sampleId"})
+                        return
+                    state = ctx.battle.delete_recording(
+                        sample_id=sample_id,
+                        item_id=str(item_id) if item_id else None,
+                        repo_root=repo,
+                    )
+                    self._send_json(200, state)
                     return
 
                 if route == "/repo/git/checkout":
@@ -950,6 +1079,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        ctx.battle.shutdown()
         server.server_close()
 
 

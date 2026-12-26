@@ -360,6 +360,20 @@ public struct BackendConfigResponse: Codable, Sendable, Equatable {
     public let resolvedAdbPath: String
 }
 
+public enum AppWorkspaceMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case template
+    case battle
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .template: return "模板"
+        case .battle: return "录屏"
+        }
+    }
+}
+
 public struct HUDStateResponse: Codable, Sendable, Equatable {
     public let seq: Int
     public let repo: String?
@@ -367,10 +381,164 @@ public struct HUDStateResponse: Codable, Sendable, Equatable {
     public let module: String?
     public let gapsOnly: Bool?
     public let activeKey: String?
+    public let mode: String?
     public let note: String?
     public let updatedAt: String?
     public let plansMtime: Double
+    public let battlePlanMtime: Double?
     public let git: GitStatusInfo
+}
+
+public struct BattleLiveStatus: Codable, Sendable, Equatable {
+    public let recording: Bool
+    public let stopping: Bool
+    public let itemId: String?
+    public let sampleId: String?
+    public let elapsedSec: Double
+    public let durationSec: Double
+    public let targetFps: Double
+    public let actualFps: Double
+    public let ticks: Int
+    public let uniquePng: Int
+    public let duplicateRate: Double
+    public let droppedSlots: Int
+    public let sizeMb: Double
+    public let latP50Ms: Double
+    public let markedCount: Int
+    public let error: String?
+
+    public static let idle = BattleLiveStatus(
+        recording: false,
+        stopping: false,
+        itemId: nil,
+        sampleId: nil,
+        elapsedSec: 0,
+        durationSec: 50,
+        targetFps: 30,
+        actualFps: 0,
+        ticks: 0,
+        uniquePng: 0,
+        duplicateRate: 0,
+        droppedSlots: 0,
+        sizeMb: 0,
+        latP50Ms: 0,
+        markedCount: 0,
+        error: nil
+    )
+}
+
+public struct BattleRecordingResult: Codable, Sendable, Equatable {
+    public let sampleId: String
+    public let itemId: String?
+    public let mcapPath: String
+    public let sampleDir: String
+    public let elapsedSec: Double
+    public let ticks: Int
+    public let uniquePng: Int
+    public let duplicateCount: Int
+    public let duplicateRate: Double
+    public let actualFps: Double
+    public let targetFps: Double
+    public let droppedSlots: Int
+    public let sizeMb: Double
+    public let latP50Ms: Double
+    public let latP95Ms: Double
+    public let jitterP95Ms: Double
+    public let markedCount: Int
+    public let firstPreviewPath: String
+    public let lastPreviewPath: String
+    public let recordedAt: String
+
+    public var isHealthy: Bool {
+        actualFps >= max(1.0, targetFps * 0.90) && droppedSlots <= 5 && duplicateRate < 0.25
+    }
+}
+
+public struct BattleAssembleStatus: Codable, Sendable, Equatable {
+    public let running: Bool
+    public let itemId: String?
+    public let stage: String
+    public let message: String?
+    public let error: String?
+    public let updatedAt: String?
+
+    public static let idle = BattleAssembleStatus(
+        running: false,
+        itemId: nil,
+        stage: "",
+        message: nil,
+        error: nil,
+        updatedAt: nil
+    )
+}
+
+public struct BattleAutoRunStatus: Codable, Sendable, Equatable {
+    public let running: Bool
+    public let stopping: Bool
+    public let itemId: String?
+    public let itemTitle: String
+    public let currentIndex: Int
+    public let totalCount: Int
+    public let completedCount: Int
+    public let stage: String
+    public let message: String?
+    public let error: String?
+    public let updatedAt: String?
+
+    public static let idle = BattleAutoRunStatus(
+        running: false,
+        stopping: false,
+        itemId: nil,
+        itemTitle: "",
+        currentIndex: 0,
+        totalCount: 0,
+        completedCount: 0,
+        stage: "",
+        message: nil,
+        error: nil,
+        updatedAt: nil
+    )
+}
+
+public struct BattleQueueItem: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let title: String
+    public let boss: String
+    public let battleType: String
+    public let formation: [String]
+    public let formationDisplay: String
+    public let fps: Double
+    public let duration: Double
+    public let slotCount: Int
+    public let maxCost: Double
+    public let tags: [String]
+    public let note: String
+    public let borrow: String?
+    public let sampleId: String
+    public let recorded: Bool
+    public let result: BattleRecordingResult?
+}
+
+public struct BattleStateResponse: Codable, Sendable, Equatable {
+    public let datasetRoot: String
+    public let server: String
+    public let language: String
+    public let recorderPythonReady: Bool
+    public let recorderPythonPath: String
+    public let autoFormationReady: Bool?
+    public let autoFormationRepo: String?
+    public let activeItemId: String?
+    public let planUpdatedAt: String?
+    public let live: BattleLiveStatus
+    public let assemble: BattleAssembleStatus?
+    public let autorun: BattleAutoRunStatus?
+    public let lastResult: BattleRecordingResult?
+    public let items: [BattleQueueItem]
+}
+
+public struct BattleStopResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let stopping: Bool
 }
 
 public struct VerifyReport: Codable, Sendable, Equatable {

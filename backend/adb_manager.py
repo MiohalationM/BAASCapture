@@ -15,7 +15,11 @@ from typing import Any, Dict, List, Optional, Tuple
 # never hardcoded to a single vendor.
 COMMON_LOCAL_ADB_PORTS = [
     (16384, "MuMu Player (16384)"),
+    (16385, "MuMu Player (16385)"),
+    (16386, "MuMu Player (16386)"),
+    (16387, "MuMu Player (16387)"),
     (16416, "MuMu Player Instance 2 (16416)"),
+    (16448, "MuMu Player Instance 3 (16448)"),
     (7555, "MuMu Player Legacy (7555)"),
     (5555, "Standard ADB / LDPlayer / BlueStacks (5555)"),
     (5557, "Emulator Instance 2 (5557)"),

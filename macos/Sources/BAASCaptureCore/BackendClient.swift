@@ -159,6 +159,81 @@ public actor BackendClient {
         )
     }
 
+    public func battleState(repoRoot: String) async throws -> BattleStateResponse {
+        try await get("battle/state", query: ["repo": repoRoot])
+    }
+
+    public func battleSelect(repoRoot: String, itemId: String) async throws -> BattleStateResponse {
+        try await post("battle/select", body: ["repo": repoRoot, "itemId": itemId])
+    }
+
+    public func battleStart(
+        repoRoot: String,
+        serial: String,
+        itemId: String?,
+        fps: Double?,
+        duration: Double?
+    ) async throws -> BattleStateResponse {
+        var body: [String: Any] = ["repo": repoRoot, "serial": serial]
+        if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
+        if let fps { body["fps"] = fps }
+        if let duration { body["duration"] = duration }
+        return try await post("battle/start", body: body)
+    }
+
+    public func battleStop() async throws -> BattleStopResponse {
+        try await post("battle/stop", body: [:])
+    }
+
+    public func battleMark() async throws -> SimpleActionResponse {
+        try await post("battle/mark", body: [:])
+    }
+
+    public func battleAssemble(repoRoot: String, serial: String, itemId: String?) async throws -> BattleStateResponse {
+        var body: [String: Any] = ["repo": repoRoot, "serial": serial]
+        if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
+        return try await post("battle/assemble", body: body)
+    }
+
+    public func battleAutoRunStart(
+        repoRoot: String,
+        serial: String,
+        itemIds: [String]? = nil,
+        fps: Double? = nil,
+        duration: Double? = nil
+    ) async throws -> BattleStateResponse {
+        var body: [String: Any] = ["repo": repoRoot, "serial": serial]
+        if let itemIds, !itemIds.isEmpty { body["itemIds"] = itemIds }
+        if let fps { body["fps"] = fps }
+        if let duration, duration > 0 { body["duration"] = duration }
+        return try await post("battle/autorun/start", body: body)
+    }
+
+    public func battleAutoRunStop() async throws -> BattleStopResponse {
+        try await post("battle/autorun/stop", body: [:])
+    }
+
+    public func battleDelete(repoRoot: String, sampleId: String, itemId: String?) async throws -> BattleStateResponse {
+        var body: [String: Any] = ["repo": repoRoot, "sampleId": sampleId]
+        if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
+        return try await post("battle/delete", body: body)
+    }
+
+    public func battleUpdatePlan(
+        repoRoot: String,
+        datasetRoot: String? = nil,
+        server: String? = nil,
+        language: String? = nil,
+        upsertItem: [String: Any]? = nil
+    ) async throws -> BattleStateResponse {
+        var body: [String: Any] = ["repo": repoRoot]
+        if let datasetRoot { body["datasetRoot"] = datasetRoot }
+        if let server { body["server"] = server }
+        if let language { body["language"] = language }
+        if let upsertItem { body["upsertItem"] = upsertItem }
+        return try await post("battle/plan", body: body)
+    }
+
     private func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
         var comps = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         if !query.isEmpty {

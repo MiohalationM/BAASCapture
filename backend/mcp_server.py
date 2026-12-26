@@ -21,9 +21,12 @@ if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import baas_scanner  # noqa: E402
+import auto_formation_bridge  # noqa: E402
+import battle_manager  # noqa: E402
 import capture_bridge  # noqa: E402
 import image_ops  # noqa: E402
 import server as capture_server  # noqa: E402
+import student_roster_bridge  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -118,6 +121,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "locale": {"type": "string"},
                 "module": {"type": "string"},
                 "gapsOnly": {"type": "boolean"},
+                "mode": {"type": "string", "enum": ["template", "battle"], "description": "Switch HUD between template capture and battle MCAP recording mode."},
                 "note": {"type": "string", "description": "Optional short banner message displayed in the HUD footer."},
             },
         },
@@ -218,6 +222,75 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["serial", "locale", "module", "files"],
         },
     },
+    {
+        "name": "baas_push_battle_plan",
+        "description": "Push a battle MCAP recording queue (30fps focus or 10fps batch sessions with boss, formation, tags, duration) into the live BAAS Capture HUD.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "datasetRoot": {"type": "string", "description": "Absolute path for output MCAP dataset workspace."},
+                "server": {"type": "string", "default": "Global"},
+                "language": {"type": "string", "default": "zh-tw"},
+                "switchHud": {"type": "boolean", "default": True, "description": "Switch the live HUD into battle recording mode immediately."},
+                "note": {"type": "string"},
+                "items": {
+                    "type": "array",
+                    "description": "Ordered battle recording tasks ({id, title, boss, battleType, formation, formationDisplay, fps, duration, slotCount, maxCost, tags, note, sampleId}).",
+                    "items": {"type": "object"},
+                },
+            },
+            "required": ["items"],
+        },
+    },
+    {
+        "name": "baas_get_battle_status",
+        "description": "Inspect the battle MCAP recording queue, completed recordings, and QC metrics.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "baas_assemble_battle_team",
+        "description": "Automatically assemble a battle queue item's 4+2 / 6+4 squad (including Assistant borrow and dual-form switch) via BAAS core.matcher on the connected emulator.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "serial": {"type": "string", "description": "ADB device serial, e.g. 127.0.0.1:16385"},
+                "itemId": {"type": "string", "description": "Battle queue item id, e.g. d2, d4, d5"},
+                "repo": {"type": "string"},
+            },
+            "required": ["serial"],
+        },
+    },
+    {
+        "name": "baas_scan_student_roster",
+        "description": "Scan all owned students and full progression builds (level, star, bond, stats, 4 skills, UW, 3 equipments, favorite item, talent) via BAAS core.student_status + native macOS Vision OCR and save a JSON report.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "serial": {"type": "string", "description": "ADB device serial, e.g. 127.0.0.1:16385"},
+                "server": {"type": "string", "default": "Global"},
+                "language": {"type": "string", "default": "zh-tw"},
+                "outputPath": {"type": "string"},
+                "maxStudents": {"type": "integer", "default": 400},
+                "repo": {"type": "string"},
+            },
+            "required": ["serial"],
+        },
+    },
+    {
+        "name": "baas_get_student_roster",
+        "description": "Read the last saved student Box & progression JSON report (owned/unowned student UIDs and builds).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "outputPath": {"type": "string"},
+            },
+        },
+    },
 ]
 
 
@@ -225,6 +298,7 @@ class MCPDispatcher:
     def __init__(self, default_repo: str, sessions_root: str):
         self.default_repo = os.path.abspath(default_repo) if default_repo else ""
         self.store = capture_server.SessionStore(sessions_root)
+        self.battle = battle_manager.BattleRecorderManager(self.store.base_dir, default_repo=self.default_repo)
 
     def _repo(self, args: Dict[str, Any]) -> str:
         candidates = [
@@ -319,6 +393,7 @@ class MCPDispatcher:
                 gaps_only=args.get("gapsOnly"),
                 active_key=args.get("activeKey"),
                 note=args.get("note"),
+                mode=args.get("mode"),
             )
             return {"ok": True, "control": ctrl}
 
@@ -408,6 +483,89 @@ class MCPDispatcher:
                 module=str(args["module"]),
                 files=args.get("files"),
             )
+
+        if name == "baas_push_battle_plan":
+            items = args.get("items")
+            if not isinstance(items, list) or not items:
+                raise ValueError("items must be a non-empty array")
+            plan = self.battle.save_plan(
+                items=items,
+                dataset_root=args.get("datasetRoot"),
+                server=args.get("server"),
+                language=args.get("language"),
+            )
+            if args.get("switchHud", True):
+                self.store.push_hud_control(
+                    mode="battle",
+                    note=str(args.get("note") or ("已同步 %d 局战斗录制清单" % len(plan["items"]))),
+                )
+            return {"ok": True, "datasetRoot": plan["datasetRoot"], "itemCount": len(plan["items"])}
+
+        if name == "baas_get_battle_status":
+            repo = ""
+            try:
+                repo = self._repo(args)
+            except Exception:
+                repo = self.default_repo
+            return self.battle.get_state(repo_root=repo)
+
+        if name == "baas_assemble_battle_team":
+            repo = ""
+            try:
+                repo = self._repo(args)
+            except Exception:
+                repo = self.default_repo
+            serial = str(args.get("serial") or "").strip()
+            if not serial:
+                raise ValueError("serial is required")
+            plan = self.battle.load_plan()
+            items = plan.get("items") or []
+            item_id = str(args.get("itemId") or "").strip()
+            target = next((x for x in items if x["id"] == item_id), None) if item_id else (items[0] if items else None)
+            if not target:
+                raise ValueError("Battle queue item not found: %s" % item_id)
+            return auto_formation_bridge.run_auto_formation(
+                serial=serial,
+                adb_path="",
+                item=target,
+                server=str(plan.get("server") or "Global"),
+                repo_root=repo,
+            )
+
+        if name == "baas_scan_student_roster":
+            repo = ""
+            try:
+                repo = self._repo(args)
+            except Exception:
+                repo = self.default_repo
+            serial = str(args.get("serial") or "").strip()
+            if not serial:
+                raise ValueError("serial is required")
+            out_path = str(args.get("outputPath") or os.path.join(self.store.base_dir, "student_roster.json"))
+            res = student_roster_bridge.run_student_roster_scan(
+                serial=serial,
+                server=str(args.get("server") or "Global"),
+                language=str(args.get("language") or "zh-tw"),
+                repo_root=repo,
+                output_path=out_path,
+                max_students=int(args.get("maxStudents") or 400),
+            )
+            return {
+                "ok": True,
+                "savedPath": res.get("savedPath") or out_path,
+                "complete": res.get("complete"),
+                "stopReason": res.get("stop_reason"),
+                "durationSec": round(float(res.get("duration_seconds") or 0.0), 1),
+                "summary": res.get("summary") or {},
+            }
+
+        if name == "baas_get_student_roster":
+            out_path = str(args.get("outputPath") or os.path.join(self.store.base_dir, "student_roster.json"))
+            if not os.path.isfile(out_path):
+                return {"exists": False, "path": out_path}
+            with open(out_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return {"exists": True, "path": out_path, **data}
 
         raise ValueError("Unknown tool: %s" % name)
 

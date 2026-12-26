@@ -457,6 +457,230 @@ class BackendTests(unittest.TestCase):
             ctx = server.AppContext(default_repo="", sessions_root=tmp)
             self.assertTrue(ctx.is_allowed_image_path(img_path))
 
+    def test_battle_plan_push_and_status_via_mcp_and_manager(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sess_root = os.path.join(tmp, "appdata", "sessions")
+            out_root = os.path.join(tmp, "global_dataset")
+            disp = mcp_server.MCPDispatcher(default_repo="", sessions_root=sess_root)
+            pushed = disp.call_tool(
+                "baas_push_battle_plan",
+                {
+                    "datasetRoot": out_root,
+                    "server": "Global",
+                    "language": "zh-tw",
+                    "switchHud": True,
+                    "items": [
+                        {
+                            "id": "d1",
+                            "title": "D1 · 油桶蟹 EX",
+                            "boss": "Drumbarka_Extreme_Mock",
+                            "formation": ["Aris (Armed)", "Otogi", "Kurumi", "Niko", "Yuzu (Armed)", "Ibuki (Swimsuit)"],
+                            "formationDisplay": "临战爱丽丝 · 御伽 · 胡桃 · 妮可 | 临战柚子 · 水伊吹",
+                            "fps": 30,
+                            "duration": 50,
+                            "tags": ["ta_mock", "global_focus"],
+                        }
+                    ],
+                },
+            )
+            self.assertTrue(pushed["ok"])
+            self.assertEqual(pushed["itemCount"], 1)
+
+            ctrl = disp.store.load_hud_control()
+            self.assertEqual(ctrl["mode"], "battle")
+
+            status = disp.call_tool("baas_get_battle_status", {})
+            self.assertEqual(status["datasetRoot"], os.path.abspath(out_root))
+            self.assertEqual(len(status["items"]), 1)
+            self.assertEqual(status["items"][0]["id"], "d1")
+            self.assertFalse(status["items"][0]["recorded"])
+            self.assertEqual(status["activeItemId"], "d1")
+
+    def test_auto_formation_bridge_resolves_dual_form_and_moves_borrow_last(self):
+        import auto_formation_bridge
+
+        repo = auto_formation_bridge.discover_formation_repo("/Users/mio/Projects/BAAlis/blue_archive_auto_script")
+        if not repo:
+            self.skipTest("No local BAAS repo/worktree with core/matcher/formation_planner.py")
+        m = auto_formation_bridge._ensure_matcher_imported(repo)
+        cat = m["get_catalog"]()
+
+        # Case 1: Borrow inferred from formationDisplay `(借)` + moved to LAST striker slot
+        d2 = {
+            "formation": ["Seia (Swimsuit)", "Haruka (Dress)", "Izuna", "Hoshino (Swimsuit)", "Kisaki", "Rio"],
+            "formationDisplay": "水圣娅 · 礼服春香(借) · 原皮泉奈 · 水星野 | 妃咲 · 莉音",
+            "note": "",
+            "tags": ["ta_mock"],
+            "slotCount": 3,
+        }
+        plan2 = auto_formation_bridge.resolve_formation_plan(cat, d2, m["AmbiguousDualFormError"])
+        self.assertEqual(plan2["mode"], "qf")
+        self.assertEqual(plan2["borrow_uid"], "student:10141")
+        self.assertEqual(plan2["strikers"][-1], "student:10141")
+        self.assertEqual(set(plan2["specials"]), {"student:20039", "student:20041"})
+
+        # Case 2: Dual-form `Hoshino (Armed)` disambiguated as attack (`student:10099`) + borrowed special moved last
+        d5 = {
+            "formation": ["Shiroko*Terror", "Kei", "Hoshino (Armed)", "Suzumi (Magical)", "Erika", "Reisa (Magical)"],
+            "formationDisplay": "黑子 · Kei · 临战星野(攻) · 魔法铃美 | 绘梨香(借) · 魔法玲纱",
+            "note": "临战星野切攻击型",
+            "tags": ["dual_form"],
+            "slotCount": 3,
+        }
+        plan5 = auto_formation_bridge.resolve_formation_plan(cat, d5, m["AmbiguousDualFormError"])
+        self.assertIn("student:10099", plan5["strikers"])
+        self.assertEqual(plan5["borrow_uid"], "student:20058")
+        self.assertEqual(plan5["specials"][-1], "student:20058")
+
+    def test_battle_autorun_classifiers_safety_gate_and_loop(self):
+        import threading
+        import battle_autorun as ba
+
+        def _blank():
+            return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        # 1. Combat HUD (AUTO OFF vs ON)
+        combat_off = _blank()
+        combat_off[22:72, 1208:1258] = (240, 240, 240)
+        combat_off[35:58, 1226:1232] = (40, 40, 40)
+        combat_off[35:58, 1236:1242] = (40, 40, 40)
+        combat_off[652:702, 780:825] = (180, 120, 40)
+        combat_off[656:700, 1166:1264] = (245, 245, 245)
+        self.assertEqual(ba.classify_screen(combat_off), "combat_auto_off")
+
+        combat_on = combat_off.copy()
+        combat_on[656:700, 1166:1264] = (30, 215, 250)  # yellow BGR
+        self.assertEqual(ba.classify_screen(combat_on), "combat_auto_on")
+
+        # 2. Pause modal
+        pause = _blank()
+        pause[130:175, 420:860] = (245, 245, 245)
+        pause[515:570, 625:815] = (240, 210, 120)
+        self.assertEqual(ba.classify_screen(pause), "pause_modal")
+
+        # 3. Notice confirm popup
+        notice = _blank()
+        notice[175:230, 420:860] = (240, 240, 240)
+        notice[475:535, 655:875] = (240, 200, 100)
+        self.assertEqual(ba.classify_screen(notice), "notice_confirm")
+
+        # 4. Mock Lobby Re-enter (off-season & active-season), Room Info Re-enter & Practice
+        lobby = _blank()
+        lobby[160:215, 1075:1195] = (235, 205, 130)
+        self.assertEqual(ba.classify_screen(lobby), "mock_lobby_reenter")
+        self.assertEqual(ba.find_lobby_reenter_xy(lobby), ba.LOBBY_MOCK_REENTER_XY)
+
+        season_lobby = _blank()
+        season_lobby[198:248, 1095:1215] = (235, 205, 130)
+        self.assertEqual(ba.classify_screen(season_lobby), "mock_lobby_reenter")
+        self.assertEqual(ba.find_lobby_reenter_xy(season_lobby), ba.LOBBY_SEASON_REENTER_XY)
+
+        room_popup = _blank()
+        room_popup[115:165, 420:860] = (245, 245, 245)
+        room_popup[515:580, 910:1120] = (235, 205, 110)
+        self.assertEqual(ba.classify_screen(room_popup), "room_info_reenter")
+
+        room_practice = _blank()
+        room_practice[115:165, 420:860] = (245, 245, 245)
+        room_practice[515:578, 955:1130] = (50, 210, 245)   # yellow 入場
+        room_practice[515:578, 715:875] = (235, 225, 210)   # light 模擬戰
+        self.assertEqual(ba.classify_screen(room_practice), "room_info_practice")
+
+        # 5. Outer Formation Edit (works for both 模擬總力戰 編輯 AND active-season 編輯總力戰 模擬戰)
+        outer_mock = _blank()
+        outer_mock[615:690, 1095:1245] = (60, 220, 245)
+        outer_mock[155:455, 0:155] = (245, 245, 245)
+        outer_mock[545:595, 10:155] = (245, 245, 245)
+        self.assertEqual(ba.classify_screen(outer_mock), "outer_formation_edit")
+
+        # 5b. Ticket-spend popup safety guard auto-cancels & aborts if real TA `use-ticket-notice` appears
+        class _TicketGuardDriver:
+            def __init__(self):
+                self.state = "outer_edit"
+                self.taps = []
+
+            def capture(self):
+                return outer_mock if self.state == "outer_edit" else notice
+
+            def tap(self, x, y, sleep_after=0.0):
+                self.taps.append((x, y))
+                if self.state == "outer_edit" and (x, y) == ba.OUTER_LAUNCH_XY:
+                    self.state = "ticket_popup"
+
+        tguard = _TicketGuardDriver()
+        with patch.object(ba, "_sleep_interruptible", return_value=False):
+            with self.assertRaises(RuntimeError) as cm:
+                ba._enter_combat_and_enable_auto(
+                    driver=tguard,
+                    stop_event=threading.Event(),
+                    on_stage=lambda _s: None,
+                    repo_root="",
+                    server="Global",
+                    language="zh-tw",
+                )
+        self.assertIn("安全中止", str(cm.exception))
+        self.assertIn(ba.NOTICE_CANCEL_XY, tguard.taps)
+        self.assertNotIn(ba.NOTICE_CONFIRM_XY, tguard.taps)
+
+        # 6. End-to-end simulated 1-battle autorun state machine:
+        #    Mock Lobby -> Room Info -> Outer Edit -> Assemble -> Launch -> Combat(OFF->ON) -> Record -> Pause -> Lobby -> Re-enter -> Outer Edit
+        class _FakeDriver:
+            def __init__(self):
+                self.state = "lobby"
+                self.taps = []
+
+            def capture(self):
+                return {
+                    "lobby": lobby,
+                    "room_popup": room_popup,
+                    "outer_edit": outer_mock,
+                    "combat_off": combat_off,
+                    "combat_on": combat_on,
+                    "pause": pause,
+                    "lobby_confirm": notice,
+                }[self.state]
+
+            def tap(self, x, y, sleep_after=0.0):
+                self.taps.append((x, y))
+                if self.state == "lobby" and (x, y) == ba.LOBBY_REENTER_XY:
+                    self.state = "room_popup"
+                elif self.state == "room_popup" and (x, y) == ba.ROOM_INFO_REENTER_XY:
+                    self.state = "outer_edit"
+                elif self.state == "outer_edit" and (x, y) == ba.OUTER_LAUNCH_XY:
+                    self.state = "combat_off"
+                elif self.state == "combat_off" and (x, y) == ba.COMBAT_AUTO_XY:
+                    self.state = "combat_on"
+                elif self.state == "combat_on" and (x, y) == ba.COMBAT_PAUSE_XY:
+                    self.state = "pause"
+                elif self.state == "pause" and (x, y) == ba.PAUSE_LOBBY_XY:
+                    self.state = "lobby_confirm"
+                elif self.state == "lobby_confirm" and (x, y) == ba.NOTICE_CONFIRM_XY:
+                    self.state = "lobby"
+
+        drv = _FakeDriver()
+        assembled = []
+        recorded = []
+        stages = []
+        stop_ev = threading.Event()
+        with patch.object(ba, "_sleep_interruptible", return_value=False):
+            summary = ba.run_autorun_queue(
+                driver=drv,
+                items=[{"id": "d1", "title": "D1", "formation": ["Aris (Armed)"], "fps": 30, "duration": 50}],
+                stop_event=stop_ev,
+                assemble_fn=lambda item, cb: (assembled.append(item["id"]), cb("done")),
+                record_fn=lambda item: (recorded.append(item["id"]), {"sampleId": "s1"})[1],
+                on_progress=lambda p: stages.append(p["stage"]),
+                server="Global",
+                language="zh-tw",
+                reenter_after_last=True,
+            )
+        self.assertFalse(summary["cancelled"])
+        self.assertEqual(summary["completedCount"], 1)
+        self.assertEqual(assembled, ["d1"])
+        self.assertEqual(recorded, ["d1"])
+        self.assertEqual(drv.state, "outer_edit")
+        self.assertIn(ba.PAUSE_LOBBY_XY, drv.taps)
+
     def test_verify_module_with_baas_real_repo_no_logger_crash(self):
         repo = os.environ.get("BAAS_TEST_REPO", "").strip()
         if not repo or not os.path.isdir(repo):

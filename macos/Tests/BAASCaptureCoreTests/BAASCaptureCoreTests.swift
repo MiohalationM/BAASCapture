@@ -278,4 +278,90 @@ final class BAASCaptureCoreTests: XCTestCase {
         )
         XCTAssertEqual(discovered, [fakeRepo.standardizedFileURL.path])
     }
+
+    func testBattleStateResponseDecodesCleanly() throws {
+        let json = """
+        {
+          "datasetRoot": "/tmp/baas_global_capture",
+          "server": "Global",
+          "language": "zh-tw",
+          "recorderPythonReady": true,
+          "recorderPythonPath": "/tmp/venv/bin/python",
+          "autoFormationReady": true,
+          "autoFormationRepo": "/tmp/core-auto-formation",
+          "activeItemId": "d1",
+          "planUpdatedAt": "2026-12-27T00:00:00Z",
+          "live": {
+            "recording": false,
+            "stopping": false,
+            "itemId": null,
+            "sampleId": null,
+            "elapsedSec": 0.0,
+            "durationSec": 50.0,
+            "targetFps": 30.0,
+            "actualFps": 0.0,
+            "ticks": 0,
+            "uniquePng": 0,
+            "duplicateRate": 0.0,
+            "droppedSlots": 0,
+            "sizeMb": 0.0,
+            "latP50Ms": 0.0,
+            "markedCount": 0,
+            "error": null
+          },
+          "assemble": {
+            "running": true,
+            "itemId": "d1",
+            "stage": "正在勾选阵容…",
+            "message": null,
+            "error": null,
+            "updatedAt": "2026-12-27T00:00:00Z"
+          },
+          "autorun": {
+            "running": true,
+            "stopping": false,
+            "itemId": "d1",
+            "itemTitle": "D1 · 油桶蟹 EX",
+            "currentIndex": 1,
+            "totalCount": 5,
+            "completedCount": 0,
+            "stage": "正在无损录制 30 FPS / 50s…",
+            "message": null,
+            "error": null,
+            "updatedAt": "2026-12-27T00:00:00Z"
+          },
+          "lastResult": null,
+          "items": [
+            {
+              "id": "d1",
+              "title": "D1 · 油桶蟹 EX",
+              "boss": "Drumbarka_Extreme_Mock",
+              "battleType": "normal",
+              "formation": ["Aris (Armed)", "Otogi"],
+              "formationDisplay": "临战爱丽丝 · 御伽",
+              "fps": 30.0,
+              "duration": 50.0,
+              "slotCount": 3,
+              "maxCost": 10.0,
+              "tags": ["ta_mock"],
+              "note": "开 AUTO 后按 ⌥⇧S",
+              "sampleId": "20261227_global_mumu_d1_30fps",
+              "recorded": false,
+              "result": null
+            }
+          ]
+        }
+        """
+        let state = try JSONDecoder().decode(BattleStateResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(state.items.count, 1)
+        XCTAssertEqual(state.items[0].id, "d1")
+        XCTAssertEqual(state.activeItemId, "d1")
+        XCTAssertTrue(state.recorderPythonReady)
+        XCTAssertEqual(state.autoFormationReady, true)
+        XCTAssertEqual(state.assemble?.running, true)
+        XCTAssertEqual(state.assemble?.stage, "正在勾选阵容…")
+        XCTAssertEqual(state.autorun?.running, true)
+        XCTAssertEqual(state.autorun?.currentIndex, 1)
+        XCTAssertEqual(state.autorun?.totalCount, 5)
+    }
 }

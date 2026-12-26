@@ -21,6 +21,14 @@ final class CaptureViewModel {
     var autoDimOnUnfocus: Bool
     var isMiniMode: Bool = false
     var isHUDHovered: Bool = true
+    var workspaceMode: AppWorkspaceMode
+
+    // Battle MCAP Recorder state
+    var battleState: BattleStateResponse?
+    var battleFPSOverride: Double?
+    var battleDurationOverride: Double?
+    var isStartingBattle = false
+    var showAddBattleSheet = false
 
     // Backend & Device state
     var backendReady = false
@@ -79,8 +87,13 @@ final class CaptureViewModel {
     private var client: BackendClient?
     private var healthTimer: Timer?
     private var hudSyncTimer: Timer?
+    private var battlePollTimer: Timer?
     private var lastSeenControlSeq: Int?
     private var lastSeenPlansMtime: Double = 0
+    private var lastSeenBattlePlanMtime: Double = 0
+    private var wasBattleRecording = false
+    private var wasBattleAssembling = false
+    private var wasBattleAutoRunning = false
     private var lastAutoDeviceProbe = Date.distantPast
     private var scope: [String] { [repoRoot, selectedLocale, selectedModule] }
     private var loadedScope: [String] = []
@@ -127,6 +140,12 @@ final class CaptureViewModel {
             self.surfaceMaterial = .solid
         }
         self.autoDimOnUnfocus = defaults.object(forKey: AppBrand.defaultsKey("autoDimOnUnfocus")) as? Bool ?? false
+        if let rawMode = defaults.string(forKey: AppBrand.defaultsKey("workspaceMode")),
+           let mode = AppWorkspaceMode(rawValue: rawMode) {
+            self.workspaceMode = mode
+        } else {
+            self.workspaceMode = .template
+        }
 
         if let data = defaults.data(forKey: AppBrand.defaultsKey("shortcuts")),
            let decoded = try? JSONDecoder().decode(ShortcutMap.self, from: data) {
@@ -149,6 +168,7 @@ final class CaptureViewModel {
         defaults.set(appearanceMode.rawValue, forKey: AppBrand.defaultsKey("appearanceMode"))
         defaults.set(surfaceMaterial.rawValue, forKey: AppBrand.defaultsKey("surfaceMaterial"))
         defaults.set(autoDimOnUnfocus, forKey: AppBrand.defaultsKey("autoDimOnUnfocus"))
+        defaults.set(workspaceMode.rawValue, forKey: AppBrand.defaultsKey("workspaceMode"))
         if let encoded = try? JSONEncoder().encode(shortcuts) {
             defaults.set(encoded, forKey: AppBrand.defaultsKey("shortcuts"))
         }
@@ -518,6 +538,7 @@ final class CaptureViewModel {
 
             startHealthPolling()
             startHUDSyncPolling()
+            Task { await self.refreshBattleState() }
         } catch {
             if let launchErr = error as? BackendLaunchError, case .pythonNotFound = launchErr {
                 backendErrorIsMissingPython = true
@@ -572,6 +593,8 @@ final class CaptureViewModel {
         healthTimer = nil
         hudSyncTimer?.invalidate()
         hudSyncTimer = nil
+        battlePollTimer?.invalidate()
+        battlePollTimer = nil
         processManager.stop()
     }
 
@@ -605,12 +628,22 @@ final class CaptureViewModel {
         if lastSeenControlSeq == nil {
             lastSeenControlSeq = state.seq
             lastSeenPlansMtime = state.plansMtime
+            lastSeenBattlePlanMtime = state.battlePlanMtime ?? 0
             return
         }
 
         if applyRemoteControl, let prevSeq = lastSeenControlSeq, state.seq > prevSeq {
             let previousRevision = taskRevision
             var changedRepo = false
+            if let remoteModeRaw = state.mode,
+               let remoteMode = AppWorkspaceMode(rawValue: remoteModeRaw),
+               remoteMode != workspaceMode {
+                workspaceMode = remoteMode
+                savePreferences()
+                if remoteMode == .battle {
+                    await refreshBattleState()
+                }
+            }
             if let remoteRepo = state.repo,
                !remoteRepo.isEmpty,
                EnvironmentSupport.isValidBAASRepo(at: remoteRepo) {
@@ -638,12 +671,15 @@ final class CaptureViewModel {
                 await reloadRepoAndSession()
             } else if changedLocaleOrMod {
                 await reloadModulesAndTasks()
-            } else if hasValidRepo {
+            } else if hasValidRepo && workspaceMode == .template {
                 await reloadTasks()
             }
-            guard taskRevision != previousRevision, loadedScope == scope else { return }
+            if workspaceMode == .template {
+                guard taskRevision != previousRevision, loadedScope == scope else { return }
+            }
             lastSeenControlSeq = state.seq
             lastSeenPlansMtime = state.plansMtime
+            lastSeenBattlePlanMtime = state.battlePlanMtime ?? lastSeenBattlePlanMtime
             if let targetKey = state.activeKey, !targetKey.isEmpty {
                 navigator.select(key: targetKey)
             }
@@ -651,6 +687,14 @@ final class CaptureViewModel {
                 showBanner(note, isError: false)
             }
             return
+        }
+
+        if let bm = state.battlePlanMtime, bm != lastSeenBattlePlanMtime {
+            lastSeenBattlePlanMtime = bm
+            await refreshBattleState()
+            if workspaceMode == .battle {
+                showBanner("已同步战斗录屏清单", isError: false)
+            }
         }
 
         if state.plansMtime != lastSeenPlansMtime && hasValidRepo {
@@ -836,6 +880,34 @@ final class CaptureViewModel {
     // MARK: - Hotkey Actions
 
     func handleHotKey(_ action: HotKeyAction) {
+        if workspaceMode == .battle {
+            switch action {
+            case .capture:
+                Task { await toggleBattleRecording() }
+            case .retakeLast:
+                if battleLive.recording {
+                    Task { await markBattleFrame() }
+                } else {
+                    showBanner("录屏中按此键可标记难例帧；删掉重录请点卡片按钮", isError: false)
+                }
+            case .skipNext:
+                if !battleLive.recording && !battleAutoRun.running {
+                    Task { await selectAdjacentBattleItem(delta: 1) }
+                }
+            case .previousItem:
+                if !battleLive.recording && !battleAutoRun.running {
+                    Task { await selectAdjacentBattleItem(delta: -1) }
+                }
+            case .toggleLoupe:
+                if !battleLive.recording && !battleAssemble.running && !battleAutoRun.running {
+                    Task { await assembleActiveBattleTeam() }
+                }
+            case .toggleHUD:
+                onToggleHUDVisibility?()
+            }
+            return
+        }
+
         switch action {
         case .capture:
             Task { await captureCurrent() }
@@ -850,6 +922,409 @@ final class CaptureViewModel {
         case .toggleHUD:
             onToggleHUDVisibility?()
         }
+    }
+
+    // MARK: - Battle MCAP Recorder Mode
+
+    var battleLive: BattleLiveStatus {
+        battleState?.live ?? .idle
+    }
+
+    var battleAssemble: BattleAssembleStatus {
+        battleState?.assemble ?? .idle
+    }
+
+    var battleAutoRun: BattleAutoRunStatus {
+        battleState?.autorun ?? .idle
+    }
+
+    var autoFormationReady: Bool {
+        battleState?.autoFormationReady ?? false
+    }
+
+    var battlePendingCount: Int {
+        battleState?.items.filter { !$0.recorded }.count ?? 0
+    }
+
+    var canAssembleActiveBattle: Bool {
+        autoFormationReady
+            && !battleLive.recording
+            && !battleAssemble.running
+            && !battleAutoRun.running
+            && !(activeBattleItem?.formation.isEmpty ?? true)
+    }
+
+    var canStartBattleAutoRun: Bool {
+        (battleState?.recorderPythonReady ?? false)
+            && !battleLive.recording
+            && !battleAssemble.running
+            && !battleAutoRun.running
+            && battlePendingCount > 0
+    }
+
+    var activeBattleItem: BattleQueueItem? {
+        guard let items = battleState?.items, !items.isEmpty else { return nil }
+        if let activeId = battleState?.activeItemId,
+           let match = items.first(where: { $0.id == activeId }) {
+            return match
+        }
+        return items.first
+    }
+
+    var activeBattleIndex: Int? {
+        guard let items = battleState?.items, let active = activeBattleItem,
+              let idx = items.firstIndex(where: { $0.id == active.id }) else { return nil }
+        return idx + 1
+    }
+
+    var battleRecordedCount: Int {
+        battleState?.items.filter(\.recorded).count ?? 0
+    }
+
+    var battleTotalCount: Int {
+        battleState?.items.count ?? 0
+    }
+
+    var effectiveBattleFPS: Double {
+        battleFPSOverride ?? activeBattleItem?.fps ?? 30.0
+    }
+
+    var effectiveBattleDuration: Double {
+        battleDurationOverride ?? activeBattleItem?.duration ?? 50.0
+    }
+
+    var battleDatasetShortName: String {
+        guard let root = battleState?.datasetRoot, !root.isEmpty else { return "未设置目录" }
+        return URL(fileURLWithPath: root).lastPathComponent
+    }
+
+    func switchWorkspaceMode(_ mode: AppWorkspaceMode) {
+        guard !battleLive.recording && !battleAutoRun.running else {
+            showBanner("请先停止当前录屏或自动连录再切换模式", isError: true)
+            return
+        }
+        workspaceMode = mode
+        savePreferences()
+        if mode == .battle {
+            Task { await refreshBattleState() }
+        }
+    }
+
+    func refreshBattleState() async {
+        guard let client else { return }
+        do {
+            let st = try await client.battleState(repoRoot: repoRoot)
+            let previouslyRecording = wasBattleRecording
+            let previouslyAssembling = wasBattleAssembling
+            let previouslyAutoRunning = wasBattleAutoRunning
+            let nowAssembling = st.assemble?.running ?? false
+            let nowAutoRunning = st.autorun?.running ?? false
+            self.battleState = st
+            self.wasBattleRecording = st.live.recording
+            self.wasBattleAssembling = nowAssembling
+            self.wasBattleAutoRunning = nowAutoRunning
+
+            if st.live.recording || nowAssembling || nowAutoRunning {
+                ensureBattlePollTimer()
+            } else {
+                stopBattlePollTimer()
+            }
+
+            if previouslyRecording && !st.live.recording && !nowAutoRunning {
+                if let err = st.live.error, !err.isEmpty {
+                    if soundEnabled { SoundFeedback.playWarning() }
+                    showBanner("录屏异常：\(err)", isError: true)
+                } else if let last = st.lastResult {
+                    if soundEnabled { SoundFeedback.playShutter() }
+                    captureResult = last.isHealthy ? .saved : .warning
+                    captureFlashToken += 1
+                    let warnSuffix = last.isHealthy ? "" : "（有掉帧/重复偏高，建议检查）"
+                    showBanner(
+                        "已保存 \(last.ticks) 帧 · \(String(format: "%.1f", last.actualFps)) fps · 丢 \(last.droppedSlots)\(warnSuffix)",
+                        isError: false
+                    )
+                }
+            }
+
+            if previouslyAssembling && !nowAssembling, let asm = st.assemble {
+                if let err = asm.error, !err.isEmpty {
+                    if soundEnabled { SoundFeedback.playWarning() }
+                    showBanner("自动编队失败：\(err)", isError: true)
+                } else if let msg = asm.message, !msg.isEmpty {
+                    if soundEnabled { SoundFeedback.playStep() }
+                    captureResult = .saved
+                    captureFlashToken += 1
+                    showBanner(msg, isError: false)
+                }
+            }
+
+            if previouslyAutoRunning && !nowAutoRunning, let ar = st.autorun {
+                if let err = ar.error, !err.isEmpty {
+                    if soundEnabled { SoundFeedback.playWarning() }
+                    showBanner("自动连录中止：\(err)", isError: true)
+                } else if let msg = ar.message, !msg.isEmpty {
+                    if soundEnabled { SoundFeedback.playShutter() }
+                    captureResult = .saved
+                    captureFlashToken += 1
+                    showBanner(msg, isError: false)
+                }
+            }
+        } catch {
+            if workspaceMode == .battle {
+                showBanner("读取录屏状态失败：\(error.localizedDescription)", isError: true)
+            }
+        }
+    }
+
+    private func ensureBattlePollTimer() {
+        guard battlePollTimer == nil else { return }
+        battlePollTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshBattleState()
+            }
+        }
+    }
+
+    private func stopBattlePollTimer() {
+        battlePollTimer?.invalidate()
+        battlePollTimer = nil
+    }
+
+    func toggleBattleRecording() async {
+        if battleLive.recording {
+            await stopBattleRecording()
+        } else {
+            await startBattleRecording()
+        }
+    }
+
+    func startBattleRecording() async {
+        guard let client, !isStartingBattle, !battleLive.recording else { return }
+        guard !selectedSerial.isEmpty, deviceHealth.connected else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("未连接 ADB 设备", isError: true)
+            showDevicePopover = true
+            return
+        }
+        guard deviceHealth.resolutionOk else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("分辨率非 1280×720（当前 \(deviceHealth.width)×\(deviceHealth.height)）", isError: true)
+            return
+        }
+
+        isStartingBattle = true
+        defer { isStartingBattle = false }
+        if soundEnabled { SoundFeedback.playShutter() }
+
+        do {
+            let st = try await client.battleStart(
+                repoRoot: repoRoot,
+                serial: selectedSerial,
+                itemId: activeBattleItem?.id,
+                fps: effectiveBattleFPS,
+                duration: effectiveBattleDuration
+            )
+            self.battleState = st
+            self.wasBattleRecording = st.live.recording
+            statusBanner = nil
+            statusBannerIsError = false
+            ensureBattlePollTimer()
+        } catch {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("启动录屏失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func stopBattleRecording() async {
+        guard let client, battleLive.recording else { return }
+        do {
+            _ = try await client.battleStop()
+            showBanner("正在停止并封装无损 MCAP…", isError: false)
+            ensureBattlePollTimer()
+        } catch {
+            showBanner("停止失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func markBattleFrame() async {
+        guard let client, battleLive.recording else { return }
+        do {
+            let res = try await client.battleMark()
+            if res.ok {
+                if soundEnabled { SoundFeedback.playStep() }
+                showBanner("已标记当前帧为难例", isError: false)
+            }
+        } catch {
+            showBanner("标记失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func assembleActiveBattleTeam() async {
+        guard let client, !battleLive.recording, !battleAssemble.running else { return }
+        guard let item = activeBattleItem, !item.formation.isEmpty else {
+            showBanner("当前局未填写阵容，无法自动编队", isError: true)
+            return
+        }
+        guard !selectedSerial.isEmpty, deviceHealth.connected else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("未连接 ADB 设备", isError: true)
+            showDevicePopover = true
+            return
+        }
+        guard deviceHealth.resolutionOk else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("分辨率非 1280×720（当前 \(deviceHealth.width)×\(deviceHealth.height)）", isError: true)
+            return
+        }
+        do {
+            let st = try await client.battleAssemble(
+                repoRoot: repoRoot,
+                serial: selectedSerial,
+                itemId: item.id
+            )
+            self.battleState = st
+            self.wasBattleAssembling = st.assemble?.running ?? false
+            statusBanner = nil
+            statusBannerIsError = false
+            ensureBattlePollTimer()
+        } catch {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("自动编队失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func startBattleAutoRun() async {
+        guard let client, canStartBattleAutoRun else { return }
+        guard !selectedSerial.isEmpty, deviceHealth.connected else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("未连接 ADB 设备", isError: true)
+            showDevicePopover = true
+            return
+        }
+        guard deviceHealth.resolutionOk else {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("分辨率非 1280×720（当前 \(deviceHealth.width)×\(deviceHealth.height)）", isError: true)
+            return
+        }
+        do {
+            let st = try await client.battleAutoRunStart(
+                repoRoot: repoRoot,
+                serial: selectedSerial,
+                fps: battleFPSOverride,
+                duration: battleDurationOverride
+            )
+            self.battleState = st
+            self.wasBattleAutoRunning = st.autorun?.running ?? false
+            statusBanner = nil
+            statusBannerIsError = false
+            ensureBattlePollTimer()
+        } catch {
+            if soundEnabled { SoundFeedback.playWarning() }
+            showBanner("启动自动连录失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func stopBattleAutoRun() async {
+        guard let client, battleAutoRun.running else { return }
+        do {
+            _ = try await client.battleAutoRunStop()
+            showBanner("正在安全中止自动连录…", isError: false)
+            ensureBattlePollTimer()
+        } catch {
+            showBanner("中止失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func selectBattleItem(_ itemId: String) async {
+        guard let client, !battleLive.recording, !battleAutoRun.running else { return }
+        battleFPSOverride = nil
+        battleDurationOverride = nil
+        do {
+            self.battleState = try await client.battleSelect(repoRoot: repoRoot, itemId: itemId)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+        }
+    }
+
+    func selectAdjacentBattleItem(delta: Int) async {
+        guard let items = battleState?.items, !items.isEmpty else { return }
+        let curIdx = items.firstIndex(where: { $0.id == activeBattleItem?.id }) ?? 0
+        let nextIdx = (curIdx + delta + items.count) % items.count
+        await selectBattleItem(items[nextIdx].id)
+        if soundEnabled { SoundFeedback.playStep() }
+    }
+
+    func deleteBattleRecording(sampleId: String, itemId: String?) async {
+        guard let client, !battleLive.recording, !battleAutoRun.running else { return }
+        do {
+            self.battleState = try await client.battleDelete(repoRoot: repoRoot, sampleId: sampleId, itemId: itemId)
+            if soundEnabled { SoundFeedback.playStep() }
+            showBanner("已删除 \(sampleId)，可直接重录", isError: false)
+        } catch {
+            showBanner("删除失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func addCustomBattleItem(
+        title: String,
+        boss: String,
+        formationDisplay: String,
+        formationEn: String,
+        borrow: String = "",
+        fps: Double,
+        duration: Double,
+        note: String
+    ) async {
+        guard let client else { return }
+        var payload: [String: Any] = [
+            "title": title,
+            "boss": boss,
+            "battleType": "normal",
+            "formation": formationEn,
+            "formationDisplay": formationDisplay,
+            "fps": fps,
+            "duration": duration,
+            "tags": ["ta_mock", "global_focus", "pure_combat"],
+            "note": note
+        ]
+        let cleanBorrow = borrow.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanBorrow.isEmpty {
+            payload["borrow"] = cleanBorrow
+        }
+        do {
+            self.battleState = try await client.battleUpdatePlan(repoRoot: repoRoot, upsertItem: payload)
+            battleFPSOverride = nil
+            battleDurationOverride = nil
+            showBanner("已添加 \(title)", isError: false)
+        } catch {
+            showBanner("添加失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func chooseBattleDatasetFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "选择战斗 MCAP 输出目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                guard let client else { return }
+                do {
+                    self.battleState = try await client.battleUpdatePlan(repoRoot: repoRoot, datasetRoot: url.path)
+                    showBanner("已切换输出目录 \(url.lastPathComponent)", isError: false)
+                } catch {
+                    showBanner(error.localizedDescription, isError: true)
+                }
+            }
+        }
+    }
+
+    func revealBattleDatasetInFinder() {
+        guard let root = battleState?.datasetRoot, !root.isEmpty else { return }
+        try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: root)
     }
 
     func captureCurrent() async {

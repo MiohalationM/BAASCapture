@@ -36,10 +36,17 @@ if [ -f "$MACOS_DIR/Resources/AppIcon.icns" ]; then
   cp "$MACOS_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
 
-# Copy shared cross-platform Python backend & stdio MCP server
-for f in server.py mcp_server.py capture_bridge.py adb_manager.py baas_scanner.py image_ops.py guides.json; do
+# Copy shared cross-platform Python backend & stdio MCP server + lossless battle MCAP recorder & auto-formation bridge
+for f in server.py mcp_server.py capture_bridge.py adb_manager.py baas_scanner.py image_ops.py guides.json battle_manager.py battle_worker.py battle_autorun.py auto_formation_bridge.py student_roster_bridge.py vision_ocr_helper.swift mcap_ros2_writer.py baas_battle_recording_pb2.py rawframe.jar; do
   cp "$ROOT_DIR/backend/$f" "$APP_BUNDLE/Contents/Resources/backend/$f"
 done
+if [ ! -x "$ROOT_DIR/backend/vision_ocr_helper" ] && command -v swiftc >/dev/null 2>&1; then
+  swiftc -O "$ROOT_DIR/backend/vision_ocr_helper.swift" -o "$ROOT_DIR/backend/vision_ocr_helper" \
+    -framework Vision -framework ImageIO -framework Foundation
+fi
+if [ -x "$ROOT_DIR/backend/vision_ocr_helper" ]; then
+  cp "$ROOT_DIR/backend/vision_ocr_helper" "$APP_BUNDLE/Contents/Resources/backend/vision_ocr_helper"
+fi
 
 # Bundle portable Agent Skill document for user-controlled installation
 cp "$ROOT_DIR/skills/baas-capture/SKILL.md" "$APP_BUNDLE/Contents/Resources/skills/baas-capture/SKILL.md"

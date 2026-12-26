@@ -1,0 +1,698 @@
+#!/usr/bin/env python3
+"""Unattended Battle Auto-Run Queue engine for BAAS Capture.
+
+Orchestrates the verified Mock Total Assault (`模擬總力戰`) capture loop:
+  1. Verify safe Mock Total Assault entry (`模擬總力戰 編輯` or `模擬總力戰` active room).
+  2. For each pending queue item:
+     a. Run isolated `auto_formation_bridge.py` subprocess (4+2 / dual-form / borrow).
+     b. Tap `出擊`, wait for Pure Combat HUD (auto-skipping Boss intro cutscene).
+     c. Verify & enable `AUTO` battle toggle.
+     d. Run isolated lossless `battle_worker.py` MCAP recording (0 extra ADB interference).
+     e. Pause -> `前往大廳` -> `確認` (resets squad progress & keeps Boss 100% HP + all 6 students fresh!).
+     f. Tap `再次進入` -> `再次進入` back to `模擬總力戰 編輯` for the next queued battle.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+import adb_manager  # noqa: E402
+import baas_scanner  # noqa: E402
+
+# Verified 1280x720 coordinates (Global / JP / CN standard 16:9 layout)
+OUTER_LAUNCH_XY = (1155, 650)        # 模擬總力戰 編輯 / 編輯總力戰 -> 出擊
+CUTSCENE_SKIP_TAP_XY = (640, 360)    # Center tap to summon Boss intro skip prompt
+NOTICE_CANCEL_XY = (510, 505)        # Notice popup left grey button (取消)
+NOTICE_CONFIRM_XY = (760, 505)       # Notice popup right cyan button (確認)
+COMBAT_PAUSE_XY = (1232, 48)         # Combat HUD top-right Pause (||)
+COMBAT_AUTO_XY = (1215, 678)         # Combat HUD bottom-right AUTO toggle
+PAUSE_LOBBY_XY = (725, 542)          # Pause modal -> 前往大廳 (resets squad progress!)
+LOBBY_MOCK_REENTER_XY = (1135, 185)  # 常驻 模擬總力戰 active room card -> 再次進入
+LOBBY_SEASON_REENTER_XY = (1157, 219)  # 当期开放 總力戰 active practice room card -> 再次進入
+LOBBY_REENTER_XY = LOBBY_MOCK_REENTER_XY
+ROOM_INFO_REENTER_XY = (1045, 546)   # Room Info popup -> cyan 再次進入 (works for both 2-btn & 3-btn)
+ROOM_INFO_PRACTICE_XY_GLOBAL = (790, 544)  # 当期开放 總力戰 房間資訊 -> 模擬戰 (Global / JP)
+ROOM_INFO_PRACTICE_XY_CN = (808, 524)      # 当期开放 總力戰 房間資訊 -> 模拟战 (CN)
+FALLBACK_CONFIRM_XY = (640, 650)     # Neutral confirm tap if battle ended early
+
+_SUBPROCESS_KWARGS: Dict[str, Any] = (
+    {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    if sys.platform == "win32"
+    else {}
+)
+
+
+def _valid_frame(frame: Optional[np.ndarray]) -> bool:
+    return (
+        frame is not None
+        and isinstance(frame, np.ndarray)
+        and frame.ndim == 3
+        and frame.shape[0] == 720
+        and frame.shape[1] == 1280
+        and frame.shape[2] >= 3
+    )
+
+
+def _ratio(mask: np.ndarray) -> float:
+    return float(mask.mean()) if mask.size else 0.0
+
+
+def is_combat_hud(frame: Optional[np.ndarray]) -> bool:
+    """Detect active pure-combat HUD (Pause box + dark || bars + blue Cost orb)."""
+    if not _valid_frame(frame):
+        return False
+    pbox = frame[22:72, 1208:1258]
+    p_w = _ratio((pbox[:, :, 0] > 200) & (pbox[:, :, 1] > 200) & (pbox[:, :, 2] > 200))
+    if p_w < 0.60:
+        return False
+    pbar = frame[35:58, 1222:1244]
+    p_d = _ratio((pbar[:, :, 0] < 110) & (pbar[:, :, 1] < 110) & (pbar[:, :, 2] < 110))
+    if not (0.20 <= p_d <= 0.65):
+        return False
+    cost = frame[652:702, 780:825]
+    c_b = _ratio((cost[:, :, 0] > 90) & ((cost[:, :, 0].astype(np.int16) - cost[:, :, 2].astype(np.int16)) > 25))
+    return c_b >= 0.40
+
+
+def is_auto_enabled(frame: Optional[np.ndarray]) -> bool:
+    """Detect whether the yellow AUTO combat button is toggled ON."""
+    if not is_combat_hud(frame):
+        return False
+    assert frame is not None
+    ab = frame[656:700, 1166:1264]
+    a_y = _ratio((ab[:, :, 2] > 210) & (ab[:, :, 1] > 180) & (ab[:, :, 0] < 90))
+    return a_y >= 0.45
+
+
+def is_notice_confirm_popup(frame: Optional[np.ndarray]) -> bool:
+    """Detect standard 2-button Notice modal (`是否跳過？` / `要前往大廳嗎？`)."""
+    if not _valid_frame(frame):
+        return False
+    assert frame is not None
+    nb = frame[475:535, 655:875]
+    nb_c = _ratio((nb[:, :, 0] > 200) & (nb[:, :, 1] > 170) & (nb[:, :, 2] < 140))
+    if nb_c < 0.70:
+        return False
+    nh = frame[175:230, 420:860]
+    nh_w = _ratio((nh[:, :, 0] > 220) & (nh[:, :, 1] > 220) & (nh[:, :, 2] > 220))
+    return nh_w >= 0.55
+
+
+def is_room_info_reenter_popup(frame: Optional[np.ndarray]) -> bool:
+    """Detect Total Assault Room Info popup showing the cyan `再次進入` button."""
+    if not _valid_frame(frame):
+        return False
+    assert frame is not None
+    ri = frame[515:580, 910:1120]
+    ri_c = _ratio((ri[:, :, 0] > 200) & (ri[:, :, 1] > 175) & (ri[:, :, 2] < 150))
+    if ri_c < 0.65:
+        return False
+    rh = frame[115:165, 420:860]
+    rh_w = _ratio((rh[:, :, 0] > 220) & (rh[:, :, 1] > 220) & (rh[:, :, 2] > 220))
+    return rh_w >= 0.70
+
+
+def is_room_info_practice_popup(frame: Optional[np.ndarray]) -> bool:
+    """Detect active-season Room Info popup with yellow `入場` on right & `模擬戰` on left."""
+    if not _valid_frame(frame):
+        return False
+    assert frame is not None
+    rh = frame[115:165, 420:860]
+    rh_w = _ratio((rh[:, :, 0] > 220) & (rh[:, :, 1] > 220) & (rh[:, :, 2] > 220))
+    if rh_w < 0.70:
+        return False
+    ry = frame[515:578, 955:1130]
+    ry_y = _ratio((ry[:, :, 2] > 215) & (ry[:, :, 1] > 185) & (ry[:, :, 0] < 115))
+    if ry_y < 0.55:
+        return False
+    lp = frame[515:578, 715:875]
+    lp_bright = _ratio((lp[:, :, 0] > 195) & (lp[:, :, 1] > 185) & (lp[:, :, 2] > 140))
+    return lp_bright >= 0.55
+
+
+def is_pause_modal(frame: Optional[np.ndarray]) -> bool:
+    """Detect in-combat Pause modal containing the cyan `前往大廳` button."""
+    if not _valid_frame(frame):
+        return False
+    assert frame is not None
+    pbox = frame[22:72, 1208:1258]
+    p_w = _ratio((pbox[:, :, 0] > 200) & (pbox[:, :, 1] > 200) & (pbox[:, :, 2] > 200))
+    if p_w >= 0.20:
+        return False
+    ph = frame[130:175, 420:860]
+    ph_w = _ratio((ph[:, :, 0] > 225) & (ph[:, :, 1] > 225) & (ph[:, :, 2] > 225))
+    if ph_w < 0.80:
+        return False
+    pl = frame[515:570, 625:815]
+    pl_c = _ratio((pl[:, :, 0] > 215) & (pl[:, :, 1] > 185) & (pl[:, :, 2] < 165))
+    if pl_c < 0.50:
+        return False
+    return (
+        (not is_notice_confirm_popup(frame))
+        and (not is_room_info_reenter_popup(frame))
+        and (not is_room_info_practice_popup(frame))
+    )
+
+
+def find_lobby_reenter_xy(frame: Optional[np.ndarray]) -> Optional[Tuple[int, int]]:
+    """Return tap coordinate for active room's cyan `再次進入` in either Mock or active-season TA lobby."""
+    if not _valid_frame(frame):
+        return None
+    assert frame is not None
+    if (
+        is_pause_modal(frame)
+        or is_notice_confirm_popup(frame)
+        or is_room_info_reenter_popup(frame)
+        or is_room_info_practice_popup(frame)
+    ):
+        return None
+    re_mock = frame[160:215, 1075:1195]
+    if _ratio((re_mock[:, :, 0] > 200) & (re_mock[:, :, 1] > 175) & (re_mock[:, :, 2] < 170)) >= 0.55:
+        return LOBBY_MOCK_REENTER_XY
+    re_season = frame[198:248, 1095:1215]
+    if _ratio((re_season[:, :, 0] > 200) & (re_season[:, :, 1] > 175) & (re_season[:, :, 2] < 170)) >= 0.55:
+        return LOBBY_SEASON_REENTER_XY
+    return None
+
+
+def is_mock_lobby_reenter(frame: Optional[np.ndarray]) -> bool:
+    """Detect Total Assault Lobby (either Mock or active-season) with a cyan `再次進入` card button."""
+    return find_lobby_reenter_xy(frame) is not None
+
+
+def is_outer_formation_edit(frame: Optional[np.ndarray]) -> bool:
+    """Detect outer Formation Edit screen (`1部隊..4部隊` + `STRIKER` + yellow `出擊`)."""
+    if not _valid_frame(frame):
+        return False
+    assert frame is not None
+    if (
+        is_pause_modal(frame)
+        or is_notice_confirm_popup(frame)
+        or is_room_info_reenter_popup(frame)
+        or is_room_info_practice_popup(frame)
+    ):
+        return False
+    go = frame[615:690, 1095:1245]
+    go_y = _ratio((go[:, :, 2] > 220) & (go[:, :, 1] > 195) & (go[:, :, 0] < 110))
+    if go_y < 0.65:
+        return False
+    sb = frame[155:455, 0:155]
+    sb_w = _ratio((sb[:, :, 0] > 225) & (sb[:, :, 1] > 225) & (sb[:, :, 2] > 225))
+    if sb_w < 0.45:
+        return False
+    st = frame[545:595, 10:155]
+    st_w = _ratio((st[:, :, 0] > 230) & (st[:, :, 1] > 230) & (st[:, :, 2] > 230))
+    return st_w >= 0.55
+
+
+def classify_screen(frame: Optional[np.ndarray]) -> str:
+    """Return canonical screen state label for diagnostics & tests."""
+    if not _valid_frame(frame):
+        return "invalid"
+    if is_combat_hud(frame):
+        return "combat_auto_on" if is_auto_enabled(frame) else "combat_auto_off"
+    if is_notice_confirm_popup(frame):
+        return "notice_confirm"
+    if is_room_info_reenter_popup(frame):
+        return "room_info_reenter"
+    if is_room_info_practice_popup(frame):
+        return "room_info_practice"
+    if is_pause_modal(frame):
+        return "pause_modal"
+    if is_outer_formation_edit(frame):
+        return "outer_formation_edit"
+    if is_mock_lobby_reenter(frame):
+        return "mock_lobby_reenter"
+    return "other"
+
+
+def _resolve_locale_name(server: str, language: str) -> str:
+    srv = (server or "Global").strip()
+    lang = (language or "zh-tw").strip()
+    if srv.lower() == "global":
+        return f"Global_{lang}"
+    return srv
+
+
+def _direct_roi_match(frame: np.ndarray, tpl_path: str, box: Tuple[int, int, int, int]) -> float:
+    if not os.path.isfile(tpl_path):
+        return 0.0
+    tpl = cv2.imread(tpl_path, cv2.IMREAD_COLOR)
+    if tpl is None:
+        return 0.0
+    x1, y1, x2, y2 = box
+    if x1 < 0 or y1 < 0 or x2 > frame.shape[1] or y2 > frame.shape[0]:
+        return 0.0
+    roi = frame[y1:y2, x1:x2]
+    if roi.shape != tpl.shape:
+        return 0.0
+    res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+    return float(res[0, 0]) if res.size else 0.0
+
+
+def detect_ticket_spend_popup(
+    frame: Optional[np.ndarray],
+    repo_root: str = "",
+    server: str = "Global",
+    language: str = "zh-tw",
+) -> Optional[str]:
+    """Detect real Total Assault ticket-consumption popups using BAAS's 5-locale templates."""
+    if not _valid_frame(frame):
+        return None
+    assert frame is not None
+    if not repo_root or not os.path.isdir(repo_root):
+        return None
+
+    primary = _resolve_locale_name(server, language)
+    locales = [primary] + [
+        loc for loc in ("Global_zh-tw", "Global_en-us", "Global_ko-kr", "CN", "JP") if loc != primary
+    ]
+    for locale in locales:
+        try:
+            mod = baas_scanner.load_module(repo_root, locale, "total_assault")
+        except Exception:
+            continue
+        tpl_dir = os.path.join(repo_root, "src", "images", locale, mod["path"])
+        for key, label in (
+            ("use-ticket-notice", "正式总力战扣票确认弹窗"),
+            ("use-ticket-notice-insurance", "正式总力战扣票确认弹窗"),
+            ("inadequate-ticket", "总力战入场券不足弹窗"),
+        ):
+            box = mod["x_y_range"].get(key)
+            if not box:
+                continue
+            score = _direct_roi_match(frame, os.path.join(tpl_dir, f"{key}.png"), tuple(box))
+            if score >= 0.85:
+                return (
+                    f"安全中止：检测到{label}（{locale}/{key} 匹配度 {score:.2f}），"
+                    "已自动点「取消」避免消耗票券；请确认使用「模擬戰」或「模擬總力戰」"
+                )
+    return None
+
+
+class AdbDriver:
+    """Thin lossless screencap + input tap driver for Auto-Run Queue."""
+
+    def __init__(self, serial: str, adb_path: str):
+        self.serial = serial
+        self.adb = adb_path or adb_manager.find_adb_binary()
+
+    def capture(self) -> np.ndarray:
+        return adb_manager.capture_lossless_bgr(self.serial)
+
+    def tap(self, x: int, y: int, sleep_after: float = 0.25) -> None:
+        subprocess.run(
+            [self.adb, "-s", self.serial, "shell", "input", "tap", str(int(x)), str(int(y))],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=5.0,
+            **_SUBPROCESS_KWARGS,
+        )
+        if sleep_after > 0:
+            time.sleep(sleep_after)
+
+
+def _sleep_interruptible(stop_event: threading.Event, seconds: float) -> bool:
+    """Sleep up to `seconds`, returning True immediately if `stop_event` was set."""
+    if seconds <= 0:
+        return stop_event.is_set()
+    return stop_event.wait(timeout=seconds)
+
+
+def _wait_until(
+    driver: AdbDriver,
+    stop_event: threading.Event,
+    predicate: Callable[[np.ndarray], bool],
+    timeout_sec: float,
+    poll_sec: float = 0.35,
+) -> Optional[np.ndarray]:
+    deadline = time.monotonic() + timeout_sec
+    while not stop_event.is_set():
+        frame = driver.capture()
+        if predicate(frame):
+            return frame
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        _sleep_interruptible(stop_event, min(poll_sec, remaining))
+    return None
+
+
+def _ensure_on_outer_edit(
+    driver: AdbDriver,
+    stop_event: threading.Event,
+    on_stage: Callable[[str], None],
+    repo_root: str,
+    server: str,
+    language: str,
+) -> None:
+    frame = driver.capture()
+    ticket_blk = detect_ticket_spend_popup(frame, repo_root=repo_root, server=server, language=language)
+    if ticket_blk:
+        driver.tap(*NOTICE_CANCEL_XY, sleep_after=0.35)
+        raise RuntimeError(ticket_blk)
+
+    if is_outer_formation_edit(frame):
+        return
+
+    reenter_xy = find_lobby_reenter_xy(frame)
+    if reenter_xy is not None:
+        on_stage("检测到进行中的模拟房间，正在点击「再次進入」…")
+        driver.tap(*reenter_xy, sleep_after=0.55)
+        popup = _wait_until(
+            driver,
+            stop_event,
+            lambda f: is_room_info_reenter_popup(f) or is_room_info_practice_popup(f),
+            timeout_sec=5.0,
+        )
+        if stop_event.is_set():
+            return
+        if popup is None:
+            driver.tap(*reenter_xy, sleep_after=0.55)
+            popup = _wait_until(
+                driver,
+                stop_event,
+                lambda f: is_room_info_reenter_popup(f) or is_room_info_practice_popup(f),
+                timeout_sec=4.0,
+            )
+        if stop_event.is_set():
+            return
+        if popup is None:
+            raise RuntimeError("点击「再次進入」后未弹出房間資訊窗口，请检查模拟器界面")
+        frame = popup
+
+    if is_room_info_reenter_popup(frame):
+        on_stage("正在确认「再次進入」返回编队界面…")
+        driver.tap(*ROOM_INFO_REENTER_XY, sleep_after=0.8)
+        landed = _wait_until(driver, stop_event, is_outer_formation_edit, timeout_sec=14.0)
+        if stop_event.is_set():
+            return
+        if landed is None:
+            raise RuntimeError("确认「再次進入」后未能进入编队界面")
+        return
+
+    if is_room_info_practice_popup(frame):
+        practice_xy = ROOM_INFO_PRACTICE_XY_CN if (server or "").strip().upper() == "CN" else ROOM_INFO_PRACTICE_XY_GLOBAL
+        on_stage("检测到当期总力战房间信息，正在点击「模擬戰」（0 票）…")
+        driver.tap(*practice_xy, sleep_after=0.8)
+        landed = _wait_until(driver, stop_event, is_outer_formation_edit, timeout_sec=14.0)
+        if stop_event.is_set():
+            return
+        if landed is None:
+            raise RuntimeError("点击「模擬戰」后未能进入编队界面")
+        return
+
+    raise RuntimeError(
+        f"当前画面（{classify_screen(frame)}）无法启动自动连录，请先进入编队页、房間資訊（含模擬戰）或带「再次進入」的总力战/模拟总力战大厅"
+    )
+
+
+def _enter_combat_and_enable_auto(
+    driver: AdbDriver,
+    stop_event: threading.Event,
+    on_stage: Callable[[str], None],
+    repo_root: str,
+    server: str,
+    language: str,
+    enter_timeout_sec: float = 45.0,
+) -> None:
+    frame = driver.capture()
+    if not is_outer_formation_edit(frame):
+        raise RuntimeError(f"点击出击前未处于编队界面（当前：{classify_screen(frame)}）")
+
+    on_stage("点击「出擊」进入战斗…")
+    driver.tap(*OUTER_LAUNCH_XY, sleep_after=0.6)
+    launch_t = time.monotonic()
+    retried_launch = False
+    last_skip_tap_t = 0.0
+    combat_frame: Optional[np.ndarray] = None
+
+    while not stop_event.is_set():
+        elapsed = time.monotonic() - launch_t
+        if elapsed > enter_timeout_sec:
+            break
+        cur = driver.capture()
+        if is_combat_hud(cur):
+            combat_frame = cur
+            break
+
+        # STRICT TICKET-SPEND GUARD: never confirm a real Total Assault ticket dialog!
+        ticket_blk = detect_ticket_spend_popup(cur, repo_root=repo_root, server=server, language=language)
+        if ticket_blk:
+            driver.tap(*NOTICE_CANCEL_XY, sleep_after=0.35)
+            raise RuntimeError(ticket_blk)
+
+        # Even if templates are unavailable, ANY Notice popup appearing BEFORE we tapped cutscene-skip
+        # is a pre-battle warning (real TA ticket confirmation or incomplete squad) -> CANCEL & ABORT!
+        if last_skip_tap_t == 0.0 and is_notice_confirm_popup(cur):
+            driver.tap(*NOTICE_CANCEL_XY, sleep_after=0.35)
+            raise RuntimeError(
+                "安全中止：点击「出擊」后弹出出击前确认窗（疑似正式总力战扣票弹窗或未满编提示），"
+                "已自动点「取消」避免扣票；请确认处于「模擬戰 / 模擬總力戰」后重试"
+            )
+
+        # If still sitting on outer edit after 3.5s, retry 出擊 once
+        if elapsed >= 3.5 and not retried_launch and is_outer_formation_edit(cur):
+            retried_launch = True
+            on_stage("重试点击「出擊」…")
+            driver.tap(*OUTER_LAUNCH_XY, sleep_after=0.6)
+            continue
+
+        # Only confirm a Notice popup if we ourselves tapped the screen to skip Boss intro
+        if last_skip_tap_t > 0 and (time.monotonic() - last_skip_tap_t) <= 3.0 and is_notice_confirm_popup(cur):
+            on_stage("自动跳过 Boss 开场动画…")
+            driver.tap(*NOTICE_CONFIRM_XY, sleep_after=0.6)
+            last_skip_tap_t = 0.0
+            continue
+
+        if elapsed >= 5.5 and (time.monotonic() - last_skip_tap_t) >= 3.2 and not is_outer_formation_edit(cur):
+            on_stage("等待进入纯战斗画面（尝试跳过开场动画）…")
+            driver.tap(*CUTSCENE_SKIP_TAP_XY, sleep_after=0.45)
+            last_skip_tap_t = time.monotonic()
+            continue
+
+        _sleep_interruptible(stop_event, 0.35)
+
+    if stop_event.is_set():
+        return
+    if combat_frame is None:
+        raise RuntimeError("等待进入纯战斗画面超时（45s），自动连录已停止")
+
+    # Ensure AUTO is toggled ON
+    if not is_auto_enabled(combat_frame):
+        on_stage("检测到 AUTO 未开启，正在自动打开 AUTO…")
+        for _ in range(3):
+            if stop_event.is_set():
+                return
+            driver.tap(*COMBAT_AUTO_XY, sleep_after=0.45)
+            chk = driver.capture()
+            if is_auto_enabled(chk):
+                break
+        else:
+            on_stage("未能确认 AUTO 已亮起，仍继续录制…")
+    else:
+        on_stage("已进入纯战斗画面且 AUTO 已开启，准备开录…")
+
+    # Brief settle so tap ripple / fade clears before frame 0
+    _sleep_interruptible(stop_event, 0.5)
+
+
+def _exit_combat_to_lobby_and_reenter(
+    driver: AdbDriver,
+    stop_event: threading.Event,
+    on_stage: Callable[[str], None],
+    reenter_edit: bool,
+    repo_root: str,
+    server: str,
+    language: str,
+) -> None:
+    on_stage("录屏完成，正在通过「前往大廳」重置部队进度…")
+    _sleep_interruptible(stop_event, 0.4)
+    if stop_event.is_set():
+        return
+
+    cur = driver.capture()
+    if is_combat_hud(cur):
+        # Pause -> 前往大廳 -> 確認
+        pause_frame: Optional[np.ndarray] = None
+        for _ in range(3):
+            if stop_event.is_set():
+                return
+            driver.tap(*COMBAT_PAUSE_XY, sleep_after=0.55)
+            pause_frame = _wait_until(driver, stop_event, is_pause_modal, timeout_sec=3.0)
+            if pause_frame is not None:
+                break
+            cur_chk = driver.capture()
+            if not is_combat_hud(cur_chk):
+                cur = cur_chk
+                break
+        if stop_event.is_set():
+            return
+
+        if pause_frame is not None:
+            on_stage("点击「前往大廳」保持 Boss 满血与学生未出战…")
+            driver.tap(*PAUSE_LOBBY_XY, sleep_after=0.55)
+            confirm = _wait_until(driver, stop_event, is_notice_confirm_popup, timeout_sec=4.0)
+            if stop_event.is_set():
+                return
+            if confirm is None:
+                driver.tap(*PAUSE_LOBBY_XY, sleep_after=0.55)
+                confirm = _wait_until(driver, stop_event, is_notice_confirm_popup, timeout_sec=3.5)
+            if stop_event.is_set():
+                return
+            if confirm is None:
+                raise RuntimeError("点击「前往大廳」后未弹出确认框，请检查模拟器")
+            driver.tap(*NOTICE_CONFIRM_XY, sleep_after=0.9)
+            cur = driver.capture()
+
+    # Wait for Mock Lobby with `再次進入` (also handles early battle-end Defeat/Victory/Tip screens)
+    on_stage("等待返回模擬總力戰大厅…")
+    deadline = time.monotonic() + 26.0
+    landed_lobby: Optional[np.ndarray] = None
+    last_fallback_tap = 0.0
+    while not stop_event.is_set() and time.monotonic() < deadline:
+        cur = driver.capture()
+        if is_mock_lobby_reenter(cur):
+            landed_lobby = cur
+            break
+        if is_outer_formation_edit(cur):
+            return
+        # If stuck on post-battle Defeat/Victory/Tip screen, tap neutral confirm gently
+        if (time.monotonic() - last_fallback_tap) >= 3.0 and (not is_combat_hud(cur)) and (not is_pause_modal(cur)) and (not is_notice_confirm_popup(cur)):
+            if (deadline - time.monotonic()) < 20.0:
+                driver.tap(*FALLBACK_CONFIRM_XY, sleep_after=0.4)
+                last_fallback_tap = time.monotonic()
+                continue
+        _sleep_interruptible(stop_event, 0.45)
+
+    if stop_event.is_set():
+        return
+    if landed_lobby is None:
+        raise RuntimeError("退出战斗后未能在 26s 内返回模擬總力戰大厅")
+
+    if reenter_edit:
+        _ensure_on_outer_edit(
+            driver=driver,
+            stop_event=stop_event,
+            on_stage=on_stage,
+            repo_root=repo_root,
+            server=server,
+            language=language,
+        )
+
+
+def run_autorun_queue(
+    *,
+    driver: AdbDriver,
+    items: List[Dict[str, Any]],
+    stop_event: threading.Event,
+    assemble_fn: Callable[[Dict[str, Any], Callable[[str], None]], None],
+    record_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
+    on_progress: Callable[[Dict[str, Any]], None],
+    repo_root: str = "",
+    server: str = "Global",
+    language: str = "zh-tw",
+    reenter_after_last: bool = True,
+) -> Dict[str, Any]:
+    """Execute the full unattended queue across `items`."""
+    total = len(items)
+    if total == 0:
+        raise ValueError("没有待录制的队列项")
+
+    completed = 0
+    results: List[Dict[str, Any]] = []
+
+    def _emit(item_id: Optional[str], title: str, idx: int, stage: str) -> None:
+        on_progress({
+            "itemId": item_id,
+            "itemTitle": title,
+            "currentIndex": idx,
+            "totalCount": total,
+            "completedCount": completed,
+            "stage": stage,
+        })
+
+    _emit(items[0]["id"], str(items[0].get("title") or items[0]["id"]), 1, "检查模擬總力戰安全入口…")
+    _ensure_on_outer_edit(
+        driver=driver,
+        stop_event=stop_event,
+        on_stage=lambda s: _emit(items[0]["id"], str(items[0].get("title") or items[0]["id"]), 1, s),
+        repo_root=repo_root,
+        server=server,
+        language=language,
+    )
+    if stop_event.is_set():
+        return {"cancelled": True, "completedCount": completed, "totalCount": total, "results": results}
+
+    for idx, item in enumerate(items, start=1):
+        if stop_event.is_set():
+            return {"cancelled": True, "completedCount": completed, "totalCount": total, "results": results}
+
+        item_id = str(item["id"])
+        title = str(item.get("title") or item_id)
+
+        def _stage(msg: str, _id=item_id, _t=title, _i=idx) -> None:
+            _emit(_id, _t, _i, msg)
+
+        # 1. Auto-formation (skipped only if formation list is empty)
+        if item.get("formation"):
+            _stage("正在自动编队…")
+            assemble_fn(item, _stage)
+            if stop_event.is_set():
+                return {"cancelled": True, "completedCount": completed, "totalCount": total, "results": results}
+
+        # 2. Launch -> skip Boss intro -> enable AUTO
+        _enter_combat_and_enable_auto(
+            driver=driver,
+            stop_event=stop_event,
+            on_stage=_stage,
+            repo_root=repo_root,
+            server=server,
+            language=language,
+        )
+        if stop_event.is_set():
+            return {"cancelled": True, "completedCount": completed, "totalCount": total, "results": results}
+
+        # 3. Record lossless MCAP
+        fps = float(item.get("fps") or 30.0)
+        dur = float(item.get("duration") or 50.0)
+        if dur <= 0:
+            dur = 50.0
+        _stage(f"正在无损录制 {int(round(fps))} FPS / {int(round(dur))}s…")
+        rec = record_fn(item)
+        if stop_event.is_set():
+            return {"cancelled": True, "completedCount": completed, "totalCount": total, "results": results}
+        completed += 1
+        results.append(rec)
+
+        # 4. Exit via `前往大廳` (preserves Boss 100% HP & all 6 students) -> Re-enter for next battle
+        need_reenter = (idx < total) or reenter_after_last
+        _exit_combat_to_lobby_and_reenter(
+            driver=driver,
+            stop_event=stop_event,
+            on_stage=_stage,
+            reenter_edit=need_reenter,
+            repo_root=repo_root,
+            server=server,
+            language=language,
+        )
+
+    return {
+        "cancelled": False,
+        "completedCount": completed,
+        "totalCount": total,
+        "results": results,
+    }

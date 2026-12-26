@@ -42,3 +42,4 @@ project.yml.local
 *.dmg
 *.app
 dist/**/*.zip
+backend/vision_ocr_helper

@@ -85,6 +85,8 @@ struct HUDRootView: View {
     @State private var flashOpacity: Double = 0
 
     private var shutterTint: Color {
+        if vm.battleLive.recording { return theme.crimson }
+        if vm.battleAssemble.running || vm.battleAutoRun.running { return theme.accent }
         if vm.isCapturing { return theme.accent }
         switch vm.captureResult {
         case .saved: return theme.emerald
@@ -130,6 +132,23 @@ struct HUDRootView: View {
                             .foregroundStyle(theme.textMuted)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if vm.workspaceMode == .battle {
+                    if vm.isMiniMode {
+                        BattleMiniStrip(vm: vm, theme: theme)
+                    } else {
+                        BattleMissionSection(vm: vm, theme: theme)
+                        Divider().overlay(theme.hairline)
+
+                        if let lastRes = vm.battleState?.lastResult, !vm.battleLive.recording {
+                            BattleReviewStrip(vm: vm, theme: theme, result: lastRes)
+                            Divider().overlay(theme.hairline)
+                        }
+
+                        BattleQueueSection(vm: vm, theme: theme)
+                        Divider().overlay(theme.hairline)
+
+                        BattleFooterBar(vm: vm, theme: theme)
+                    }
                 } else if !vm.hasValidRepo {
                     RepoOnboardingSection(vm: vm, theme: theme)
                     Divider().overlay(theme.hairline)
@@ -178,7 +197,7 @@ struct HUDRootView: View {
 
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(shutterTint, lineWidth: 2)
-                .opacity(vm.isCapturing ? 0.65 : flashOpacity)
+                .opacity((vm.isCapturing || vm.battleLive.recording || vm.battleAssemble.running || vm.battleAutoRun.running) ? 0.72 : flashOpacity)
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -202,6 +221,9 @@ struct HUDRootView: View {
         }
         .sheet(isPresented: $vm.showVerifySheet) {
             VerifyReportSheet(vm: vm)
+        }
+        .sheet(isPresented: $vm.showAddBattleSheet) {
+            AddBattleItemSheet(vm: vm)
         }
     }
 
@@ -255,7 +277,30 @@ private struct TopChromeBar: View {
                 Text(AppBrand.displayName)
                     .font(.system(size: 12.5, weight: .semibold))
 
-                if vm.planSource != nil {
+                // Mode Switch: Template Capture vs Battle MCAP Recording
+                HStack(spacing: 1) {
+                    ForEach(AppWorkspaceMode.allCases) { mode in
+                        let selected = vm.workspaceMode == mode
+                        Button {
+                            vm.switchWorkspaceMode(mode)
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? .white : theme.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    selected ? (mode == .battle && vm.battleLive.recording ? theme.crimson : theme.accent) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(1.5)
+                .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+
+                if vm.workspaceMode == .template, vm.planSource != nil {
                     Button {
                         vm.showMCPPopover.toggle()
                     } label: {
@@ -287,10 +332,21 @@ private struct TopChromeBar: View {
 
                 Spacer()
 
-                Text("\(vm.navigator.capturedCount)/\(vm.navigator.totalCount)")
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(vm.navigator.isAllCaptured ? theme.emerald : theme.textSecondary)
+                if vm.workspaceMode == .battle {
+                    Text("\(vm.battleRecordedCount)/\(vm.battleTotalCount)")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(
+                            vm.battleLive.recording
+                                ? theme.crimson
+                                : (vm.battleTotalCount > 0 && vm.battleRecordedCount == vm.battleTotalCount ? theme.emerald : theme.textSecondary)
+                        )
+                } else {
+                    Text("\(vm.navigator.capturedCount)/\(vm.navigator.totalCount)")
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(vm.navigator.isAllCaptured ? theme.emerald : theme.textSecondary)
+                }
 
                 ToolbarIconButton(
                     theme: theme,
@@ -300,8 +356,10 @@ private struct TopChromeBar: View {
                     vm.toggleMiniMode()
                 }
 
-                ToolbarIconButton(theme: theme, symbol: "checklist", help: "模板审计") {
-                    vm.showAuditSheet = true
+                if vm.workspaceMode == .template {
+                    ToolbarIconButton(theme: theme, symbol: "checklist", help: "模板审计") {
+                        vm.showAuditSheet = true
+                    }
                 }
 
                 ToolbarIconButton(theme: theme, symbol: "gearshape", help: "设置") {
@@ -334,7 +392,32 @@ private struct TopChromeBar: View {
                     DeviceSelectorPopover(vm: vm)
                 }
 
-                if !vm.isMiniMode {
+                if vm.workspaceMode == .battle {
+                    Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
+
+                    Text("\(vm.battleState?.server ?? "Global") · \(vm.battleState?.language ?? "zh-tw")")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.textSecondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+
+                    Spacer(minLength: 2)
+
+                    if !vm.isMiniMode {
+                        Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
+                        Button {
+                            Task { await vm.refreshBattleState() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                                .frame(width: 26, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("刷新录屏清单")
+                    }
+                } else if !vm.isMiniMode {
                     Rectangle().fill(theme.hairline).frame(width: 1, height: 14)
 
                     Menu {
@@ -427,12 +510,29 @@ private struct TopChromeBar: View {
         .background(vm.surfaceMaterial == .vibrancy ? Color.clear : theme.chromeBar)
         .overlay(alignment: .bottomLeading) {
             // Razor 2pt completion hairline (zero vertical footprint)
-            let progress = vm.navigator.totalCount > 0
-                ? Double(vm.navigator.capturedCount) / Double(vm.navigator.totalCount)
-                : 0
+            let progress: Double = {
+                if vm.workspaceMode == .battle {
+                    if vm.battleLive.recording, vm.battleLive.durationSec > 0 {
+                        return min(1.0, max(0.0, vm.battleLive.elapsedSec / vm.battleLive.durationSec))
+                    }
+                    return vm.battleTotalCount > 0
+                        ? Double(vm.battleRecordedCount) / Double(vm.battleTotalCount)
+                        : 0
+                }
+                return vm.navigator.totalCount > 0
+                    ? Double(vm.navigator.capturedCount) / Double(vm.navigator.totalCount)
+                    : 0
+            }()
+            let barTint: Color = {
+                if vm.workspaceMode == .battle {
+                    if vm.battleLive.recording { return theme.crimson }
+                    return (vm.battleTotalCount > 0 && vm.battleRecordedCount == vm.battleTotalCount) ? theme.emerald : theme.accent
+                }
+                return vm.navigator.isAllCaptured ? theme.emerald : theme.accent
+            }()
             GeometryReader { geo in
                 Rectangle()
-                    .fill(vm.navigator.isAllCaptured ? theme.emerald : theme.accent)
+                    .fill(barTint)
                     .frame(width: geo.size.width * progress, height: 2)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: progress)
             }
@@ -1390,7 +1490,7 @@ private struct ToolbarIconButton: View {
     }
 }
 
-private struct CompactControlButton: View {
+struct CompactControlButton: View {
     let theme: StudioTheme
     let symbol: String
     let help: String
@@ -1412,7 +1512,7 @@ private struct CompactControlButton: View {
     }
 }
 
-private struct FooterActionButton: View {
+struct FooterActionButton: View {
     let theme: StudioTheme
     let symbol: String
     let title: String?
@@ -1440,7 +1540,7 @@ private struct FooterActionButton: View {
     }
 }
 
-private struct KeycapPill: View {
+struct KeycapPill: View {
     let theme: StudioTheme
     let text: String
     let inverted: Bool
