@@ -410,7 +410,8 @@ public sealed record BattleLiveStatus(
     [property: JsonPropertyName("sizeMb")] double SizeMb,
     [property: JsonPropertyName("latP50Ms")] double LatP50Ms,
     [property: JsonPropertyName("markedCount")] int MarkedCount,
-    [property: JsonPropertyName("error")] string? Error
+    [property: JsonPropertyName("error")] string? Error,
+    [property: JsonPropertyName("skillCastsDone")] int? SkillCastsDone = null
 )
 {
     public static readonly BattleLiveStatus Idle = new(
@@ -429,7 +430,8 @@ public sealed record BattleLiveStatus(
         SizeMb: 0,
         LatP50Ms: 0,
         MarkedCount: 0,
-        Error: null
+        Error: null,
+        SkillCastsDone: 0
     );
 }
 
@@ -542,7 +544,8 @@ public sealed record BattleStateResponse(
     [property: JsonPropertyName("assemble")] BattleAssembleStatus? Assemble,
     [property: JsonPropertyName("autorun")] BattleAutoRunStatus? Autorun,
     [property: JsonPropertyName("lastResult")] BattleRecordingResult? LastResult,
-    [property: JsonPropertyName("items")] List<BattleQueueItem> Items
+    [property: JsonPropertyName("items")] List<BattleQueueItem> Items,
+    [property: JsonPropertyName("autoSkillCasts")] bool? AutoSkillCasts = null
 );
 
 public sealed record BattleStopResponse(

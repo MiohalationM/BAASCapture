@@ -212,6 +212,7 @@ public sealed class CoreTests
           "datasetRoot": "D:\\baas_global_capture",
           "server": "Global",
           "language": "zh-tw",
+          "autoSkillCasts": true,
           "recorderPythonReady": true,
           "recorderPythonPath": "C:\\Python312\\python.exe",
           "autoFormationReady": true,
@@ -234,6 +235,7 @@ public sealed class CoreTests
             "sizeMb": 0.0,
             "latP50Ms": 0.0,
             "markedCount": 0,
+            "skillCastsDone": 2,
             "error": null
           },
           "assemble": {
@@ -303,6 +305,8 @@ public sealed class CoreTests
         var state = JsonSerializer.Deserialize<BattleStateResponse>(battleJson, BackendClient.JsonOptions);
         Assert.NotNull(state);
         Assert.True(state!.RecorderPythonReady);
+        Assert.True(state.AutoSkillCasts == true);
+        Assert.Equal(2, state.Live.SkillCastsDone);
         Assert.True(state.AutoFormationReady == true);
         Assert.True(state.Autorun?.Running == true);
         Assert.NotNull(state.LastResult);

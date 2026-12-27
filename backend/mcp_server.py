@@ -231,6 +231,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "datasetRoot": {"type": "string", "description": "Absolute path for output MCAP dataset workspace."},
                 "server": {"type": "string", "default": "Global"},
                 "language": {"type": "string", "default": "zh-tw"},
+                "autoSkillCasts": {"type": "boolean", "description": "Temporarily pause AUTO 2-3 times during recording to raise EX cards (~1.8s aiming dark-screen), cast, and re-enable AUTO."},
                 "switchHud": {"type": "boolean", "default": True, "description": "Switch the live HUD into battle recording mode immediately."},
                 "note": {"type": "string"},
                 "items": {
@@ -513,11 +514,13 @@ class MCPDispatcher:
             items = args.get("items")
             if not isinstance(items, list) or not items:
                 raise ValueError("items must be a non-empty array")
+            auto_sc = args.get("autoSkillCasts")
             plan = self.battle.save_plan(
                 items=items,
                 dataset_root=args.get("datasetRoot"),
                 server=args.get("server"),
                 language=args.get("language"),
+                auto_skill_casts=bool(auto_sc) if auto_sc is not None else None,
             )
             if args.get("switchHud", True):
                 self.store.push_hud_control(

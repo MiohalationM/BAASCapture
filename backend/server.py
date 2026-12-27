@@ -826,11 +826,13 @@ def make_handler(ctx: AppContext):
                     if isinstance(body.get("upsertItem"), dict):
                         ctx.battle.upsert_item(body["upsertItem"])
                     else:
+                        auto_sc = body.get("autoSkillCasts")
                         ctx.battle.save_plan(
                             items=body.get("items"),
                             dataset_root=body.get("datasetRoot"),
                             server=body.get("server"),
                             language=body.get("language"),
+                            auto_skill_casts=bool(auto_sc) if auto_sc is not None else None,
                         )
                     self._send_json(200, ctx.battle.get_state(repo_root=repo))
                     return
@@ -849,12 +851,14 @@ def make_handler(ctx: AppContext):
                     item_id = body.get("itemId")
                     fps_ov = body.get("fps")
                     dur_ov = body.get("duration")
+                    auto_sc = body.get("autoSkillCasts")
                     state = ctx.battle.start_recording(
                         serial=serial,
                         adb_path=adb_manager.find_adb_binary(),
                         item_id=str(item_id) if item_id else None,
                         fps_override=float(fps_ov) if fps_ov is not None else None,
                         duration_override=float(dur_ov) if dur_ov is not None else None,
+                        auto_skill_casts=bool(auto_sc) if auto_sc is not None else None,
                         repo_root=repo,
                     )
                     self._send_json(200, state)
@@ -889,6 +893,7 @@ def make_handler(ctx: AppContext):
                     item_ids = body.get("itemIds")
                     fps_ov = body.get("fps")
                     dur_ov = body.get("duration")
+                    auto_sc = body.get("autoSkillCasts")
                     reenter_last = bool(body.get("reenterAfterLast", True))
                     state = ctx.battle.start_autorun(
                         serial=serial,
@@ -896,6 +901,7 @@ def make_handler(ctx: AppContext):
                         item_ids=list(item_ids) if isinstance(item_ids, list) else None,
                         fps_override=float(fps_ov) if fps_ov is not None else None,
                         duration_override=float(dur_ov) if dur_ov is not None else None,
+                        auto_skill_casts=bool(auto_sc) if auto_sc is not None else None,
                         repo_root=repo,
                         reenter_after_last=reenter_last,
                     )

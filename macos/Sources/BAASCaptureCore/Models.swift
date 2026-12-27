@@ -405,6 +405,7 @@ public struct BattleLiveStatus: Codable, Sendable, Equatable {
     public let sizeMb: Double
     public let latP50Ms: Double
     public let markedCount: Int
+    public let skillCastsDone: Int?
     public let error: String?
 
     public static let idle = BattleLiveStatus(
@@ -423,6 +424,7 @@ public struct BattleLiveStatus: Codable, Sendable, Equatable {
         sizeMb: 0,
         latP50Ms: 0,
         markedCount: 0,
+        skillCastsDone: 0,
         error: nil
     )
 }
@@ -523,6 +525,7 @@ public struct BattleStateResponse: Codable, Sendable, Equatable {
     public let datasetRoot: String
     public let server: String
     public let language: String
+    public let autoSkillCasts: Bool?
     public let recorderPythonReady: Bool
     public let recorderPythonPath: String
     public let autoFormationReady: Bool?

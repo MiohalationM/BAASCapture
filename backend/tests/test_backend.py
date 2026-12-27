@@ -686,6 +686,79 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(drv.state, "outer_edit")
         self.assertIn(ba.PAUSE_LOBBY_XY, drv.taps)
 
+    def test_manual_skill_cast_cycle_schedule_detectors_and_ally_fallback(self):
+        import threading
+        import battle_autorun as ba
+
+        # 1. Schedule scaling for 15s / 50s / 60s / 90s / manual-stop
+        self.assertEqual(len(ba.compute_skill_cast_schedule(15.0)), 1)
+        self.assertEqual(len(ba.compute_skill_cast_schedule(50.0)), 2)
+        self.assertEqual(len(ba.compute_skill_cast_schedule(60.0)), 2)
+        sched90 = ba.compute_skill_cast_schedule(90.0)
+        self.assertEqual(len(sched90), 3)
+        self.assertTrue(14.0 <= sched90[0] < sched90[1] < sched90[2] <= 79.0)
+        self.assertEqual(len(ba.compute_skill_cast_schedule(0.0)), 6)
+
+        def _combat(auto_on: bool, selected_slot=None, ally_bar_xy=None):
+            f = np.zeros((720, 1280, 3), dtype=np.uint8)
+            f[22:72, 1208:1258] = (240, 240, 240)
+            f[35:58, 1226:1232] = (40, 40, 40)
+            f[35:58, 1236:1242] = (40, 40, 40)
+            f[652:702, 780:825] = (180, 120, 40)
+            f[656:700, 1166:1264] = (30, 215, 250) if auto_on else (245, 245, 245)
+            if selected_slot is not None:
+                for x in ba.SKILL_SELECTED_BAR_XS_3[selected_slot]:
+                    # BGR for official BAAS_Cpp red bar RGB(202, 45, 46)
+                    f[ba.SKILL_SELECTED_BAR_Y, x] = (46, 45, 202)
+            if ally_bar_xy is not None:
+                ax, ay = ally_bar_xy
+                f[ay - 3:ay + 3, ax - 24:ax + 24] = (40, 220, 50)
+            return f
+
+        # 2. Selected slot detector & green ally HP bar body target finder
+        f_sel1 = _combat(auto_on=False, selected_slot=1, ally_bar_xy=(360, 310))
+        self.assertEqual(ba.find_selected_skill_slot(f_sel1, slot_count=3), 1)
+        self.assertFalse(ba.is_skill_slot_selected(f_sel1, 0))
+        ally_pts = ba.find_ally_target_points(f_sel1, max_points=3)
+        self.assertAlmostEqual(ally_pts[0][0], 360, delta=3)
+        self.assertAlmostEqual(ally_pts[0][1], 352, delta=4)
+
+        # 3. Ally-targeted EX skill flow: AUTO ON -> OFF -> raise slot 1 -> enemy tap ignored -> ally body tap casts -> AUTO ON
+        class _AllyExDriver:
+            def __init__(self):
+                self.auto_on = True
+                self.selected = None
+                self.taps = []
+
+            def capture(self):
+                return _combat(auto_on=self.auto_on, selected_slot=self.selected, ally_bar_xy=(360, 310))
+
+            def tap(self, x, y, sleep_after=0.0):
+                self.taps.append((x, y))
+                if (x, y) == ba.COMBAT_AUTO_XY:
+                    self.auto_on = not self.auto_on
+                elif (x, y) == ba.SKILL_SLOTS_3[1]:
+                    self.selected = 1
+                elif self.selected == 1 and abs(x - 360) <= 10 and abs(y - 352) <= 10:
+                    self.selected = None
+
+        drv = _AllyExDriver()
+        marked = []
+        with patch.object(ba, "_sleep_interruptible", return_value=False):
+            res = ba.run_manual_skill_cast_cycle(
+                driver=drv,
+                stop_event=threading.Event(),
+                slot_count=3,
+                round_index=1,
+                hold_aim_sec=1.8,
+                mark_fn=lambda: marked.append(True),
+            )
+        self.assertTrue(res["aimed"])
+        self.assertTrue(res["casted"])
+        self.assertEqual(res["slot"], 1)
+        self.assertEqual(len(marked), 1)
+        self.assertTrue(drv.auto_on)
+
     def test_windows_recorder_python_candidates_and_appdata_paths(self):
         import battle_manager
         import student_roster_bridge

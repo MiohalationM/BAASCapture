@@ -205,6 +205,7 @@ public sealed class BackendClient : IDisposable
         string? itemId = null,
         double? fps = null,
         double? duration = null,
+        bool? autoSkillCasts = null,
         CancellationToken ct = default)
     {
         var payload = new Dictionary<string, object?>
@@ -215,6 +216,7 @@ public sealed class BackendClient : IDisposable
         if (!string.IsNullOrWhiteSpace(itemId)) payload["itemId"] = itemId;
         if (fps.HasValue) payload["fps"] = fps.Value;
         if (duration.HasValue) payload["duration"] = duration.Value;
+        if (autoSkillCasts.HasValue) payload["autoSkillCasts"] = autoSkillCasts.Value;
         return PostAsync<BattleStateResponse>("battle/start", payload, ct);
     }
 
@@ -245,6 +247,7 @@ public sealed class BackendClient : IDisposable
         List<string>? itemIds = null,
         double? fps = null,
         double? duration = null,
+        bool? autoSkillCasts = null,
         bool reenterAfterLast = true,
         CancellationToken ct = default)
     {
@@ -257,6 +260,7 @@ public sealed class BackendClient : IDisposable
         if (itemIds is { Count: > 0 }) payload["itemIds"] = itemIds;
         if (fps.HasValue) payload["fps"] = fps.Value;
         if (duration.HasValue) payload["duration"] = duration.Value;
+        if (autoSkillCasts.HasValue) payload["autoSkillCasts"] = autoSkillCasts.Value;
         return PostAsync<BattleStateResponse>("battle/autorun/start", payload, ct);
     }
 
@@ -283,6 +287,7 @@ public sealed class BackendClient : IDisposable
         string? datasetRoot = null,
         string? server = null,
         string? language = null,
+        bool? autoSkillCasts = null,
         Dictionary<string, object?>? upsertItem = null,
         CancellationToken ct = default)
     {
@@ -293,6 +298,7 @@ public sealed class BackendClient : IDisposable
         if (datasetRoot is not null) payload["datasetRoot"] = datasetRoot;
         if (server is not null) payload["server"] = server;
         if (language is not null) payload["language"] = language;
+        if (autoSkillCasts.HasValue) payload["autoSkillCasts"] = autoSkillCasts.Value;
         if (upsertItem is not null) payload["upsertItem"] = upsertItem;
         return PostAsync<BattleStateResponse>("battle/plan", payload, ct);
     }

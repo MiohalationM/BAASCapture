@@ -1284,13 +1284,12 @@
                             </Button>
                         </Grid>
 
-                        <!-- FPS & Duration Overrides + Unattended Auto-Run Queue Button -->
-                        <Grid Margin="0,0,0,8">
+                        <!-- FPS & Duration Overrides (Row A) -->
+                        <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
                             <Border Grid.Column="0" Background="{DynamicResource ThemeSurfaceControlBrush}" CornerRadius="6" Padding="2" Margin="0,0,5,0">
@@ -1320,16 +1319,51 @@
                                             <TextBlock x:Name="BattleDur60Text" Text="60s" FontSize="10" VerticalAlignment="Center" />
                                         </Border>
                                     </Button>
+                                    <Button x:Name="BattleDur90Button" Style="{StaticResource PlainButton}" Margin="1,0,0,0" Click="BattleDur90Button_Click">
+                                        <Border x:Name="BattleDur90Border" CornerRadius="5" Padding="6,0" Height="22">
+                                            <TextBlock x:Name="BattleDur90Text" Text="90s" FontSize="10" VerticalAlignment="Center" />
+                                        </Border>
+                                    </Button>
                                     <Button x:Name="BattleDur0Button" Style="{StaticResource PlainButton}" Margin="1,0,0,0" Click="BattleDur0Button_Click">
                                         <Border x:Name="BattleDur0Border" CornerRadius="5" Padding="6,0" Height="22">
-                                            <TextBlock x:Name="BattleDur0Text" Text="手动停" FontSize="10" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="BattleDur0Text" Text="手动" FontSize="10" VerticalAlignment="Center" />
                                         </Border>
                                     </Button>
                                 </StackPanel>
                             </Border>
+                        </Grid>
+
+                        <!-- Skill Aiming Dark-Screen Toggle + Unattended Auto-Run Queue (Row B) -->
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Button x:Name="BattleSkillCastToggleButton"
+                                    Grid.Column="0"
+                                    Style="{StaticResource PlainButton}"
+                                    ToolTip="录屏中途自动暂关 AUTO 2–3 次，提起 EX 技能卡保持 ~1.8s 录制真实暗屏瞄准帧并施放，随后恢复 AUTO（自动标难例）"
+                                    Click="BattleSkillCastToggleButton_Click">
+                                <Border x:Name="BattleSkillCastToggleBorder"
+                                        Background="{DynamicResource ThemeSurfaceControlBrush}"
+                                        BorderBrush="{DynamicResource ThemeHairlineStrongBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Padding="8,0"
+                                        Height="26">
+                                    <TextBlock x:Name="BattleSkillCastToggleText"
+                                               Text="技能暗屏: 关"
+                                               FontSize="10.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource ThemeTextSecondaryBrush}"
+                                               VerticalAlignment="Center" />
+                                </Border>
+                            </Button>
 
                             <Button x:Name="BattleStopAutoRunButton"
-                                    Grid.Column="3"
+                                    Grid.Column="2"
                                     Visibility="Collapsed"
                                     Style="{StaticResource PrimaryDangerButton}"
                                     Height="26"
@@ -1340,7 +1374,7 @@
                             </Button>
 
                             <Button x:Name="BattleAutoRunButton"
-                                    Grid.Column="3"
+                                    Grid.Column="2"
                                     Style="{StaticResource PlainButton}"
                                     ToolTip="在「模擬總力戰 編輯」或含「再次進入」大厅，全自动执行：编队 → 出击 → 跳动画 → 开AUTO → 录屏 → 前往大厅重置 → 下一局"
                                     Click="BattleAutoRunButton_Click">

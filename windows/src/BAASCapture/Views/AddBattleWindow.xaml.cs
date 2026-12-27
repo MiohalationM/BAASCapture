@@ -47,7 +47,7 @@ public partial class AddBattleWindow : Window
             var title = TitleBox.Text.Trim();
             if (string.IsNullOrEmpty(title)) title = boss;
             var fps = Fps10Radio.IsChecked == true ? 10.0 : 30.0;
-            var duration = Dur60Radio.IsChecked == true ? 60.0 : (Dur0Radio.IsChecked == true ? 0.0 : 50.0);
+            var duration = Dur90Radio.IsChecked == true ? 90.0 : (Dur60Radio.IsChecked == true ? 60.0 : (Dur0Radio.IsChecked == true ? 0.0 : 50.0));
 
             await _vm.AddCustomBattleItemAsync(
                 title: title,

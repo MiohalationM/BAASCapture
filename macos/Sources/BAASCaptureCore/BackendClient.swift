@@ -172,12 +172,14 @@ public actor BackendClient {
         serial: String,
         itemId: String?,
         fps: Double?,
-        duration: Double?
+        duration: Double?,
+        autoSkillCasts: Bool? = nil
     ) async throws -> BattleStateResponse {
         var body: [String: Any] = ["repo": repoRoot, "serial": serial]
         if let itemId, !itemId.isEmpty { body["itemId"] = itemId }
         if let fps { body["fps"] = fps }
         if let duration { body["duration"] = duration }
+        if let autoSkillCasts { body["autoSkillCasts"] = autoSkillCasts }
         return try await post("battle/start", body: body)
     }
 
@@ -200,12 +202,14 @@ public actor BackendClient {
         serial: String,
         itemIds: [String]? = nil,
         fps: Double? = nil,
-        duration: Double? = nil
+        duration: Double? = nil,
+        autoSkillCasts: Bool? = nil
     ) async throws -> BattleStateResponse {
         var body: [String: Any] = ["repo": repoRoot, "serial": serial]
         if let itemIds, !itemIds.isEmpty { body["itemIds"] = itemIds }
         if let fps { body["fps"] = fps }
         if let duration, duration > 0 { body["duration"] = duration }
+        if let autoSkillCasts { body["autoSkillCasts"] = autoSkillCasts }
         return try await post("battle/autorun/start", body: body)
     }
 
@@ -224,12 +228,14 @@ public actor BackendClient {
         datasetRoot: String? = nil,
         server: String? = nil,
         language: String? = nil,
+        autoSkillCasts: Bool? = nil,
         upsertItem: [String: Any]? = nil
     ) async throws -> BattleStateResponse {
         var body: [String: Any] = ["repo": repoRoot]
         if let datasetRoot { body["datasetRoot"] = datasetRoot }
         if let server { body["server"] = server }
         if let language { body["language"] = language }
+        if let autoSkillCasts { body["autoSkillCasts"] = autoSkillCasts }
         if let upsertItem { body["upsertItem"] = upsertItem }
         return try await post("battle/plan", body: body)
     }

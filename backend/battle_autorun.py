@@ -47,6 +47,39 @@ ROOM_INFO_PRACTICE_XY_GLOBAL = (790, 544)  # 当期开放 總力戰 房間資訊
 ROOM_INFO_PRACTICE_XY_CN = (808, 524)      # 当期开放 總力戰 房間資訊 -> 模拟战 (CN)
 FALLBACK_CONFIRM_XY = (640, 650)     # Neutral confirm tap if battle ended early
 
+# Official BAAS_Cpp 1280x720 EX skill card centers (3-slot normal/TA & 5-slot FRR)
+SKILL_SLOTS_3: Tuple[Tuple[int, int], ...] = (
+    (926, 586),
+    (1024, 586),
+    (1127, 586),
+)
+SKILL_SLOTS_5: Tuple[Tuple[int, int], ...] = (
+    (742, 586),
+    (836, 586),
+    (930, 586),
+    (1024, 586),
+    (1118, 586),
+)
+# Official BAAS_Cpp red cancel bar sample points at y=663 when slot 0/1/2 is raised in aiming dark-screen
+SKILL_SELECTED_BAR_Y = 663
+SKILL_SELECTED_BAR_XS_3: Tuple[Tuple[int, ...], ...] = (
+    (851, 869, 893, 920, 931),
+    (953, 967, 994, 1023, 1033),
+    (1056, 1063, 1089, 1106, 1132),
+)
+# Battlefield tap targets: enemy/center-right zone first, then ally formation fallback zone
+ENEMY_CAST_TARGETS_XY: Tuple[Tuple[int, int], ...] = (
+    (860, 340),
+    (760, 360),
+    (920, 325),
+)
+ALLY_FALLBACK_TARGETS_XY: Tuple[Tuple[int, int], ...] = (
+    (385, 405),
+    (470, 365),
+    (320, 455),
+    (545, 430),
+)
+
 _SUBPROCESS_KWARGS: Dict[str, Any] = (
     {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
     if sys.platform == "win32"
@@ -94,6 +127,335 @@ def is_auto_enabled(frame: Optional[np.ndarray]) -> bool:
     ab = frame[656:700, 1166:1264]
     a_y = _ratio((ab[:, :, 2] > 210) & (ab[:, :, 1] > 180) & (ab[:, :, 0] < 90))
     return a_y >= 0.45
+
+
+def is_skill_slot_selected(frame: Optional[np.ndarray], slot_idx: int, slot_count: int = 3) -> bool:
+    """Detect whether EX skill slot `slot_idx` is currently raised in bullet-time aiming mode.
+
+    Matches BAAS_Cpp `fight_slot_{0,1,2}_selected` crimson cancel bar under the raised card
+    (RGB ~ (202, 45, 46) at y=663), with tolerant bounds for cross-server gamma and 5-slot FRR.
+    """
+    if not _valid_frame(frame):
+        return False
+    assert frame is not None
+    if slot_count == 3 and 0 <= slot_idx < len(SKILL_SELECTED_BAR_XS_3):
+        xs = SKILL_SELECTED_BAR_XS_3[slot_idx]
+        hits = 0
+        for x in xs:
+            b, g, r = (int(frame[SKILL_SELECTED_BAR_Y, x, 0]),
+                       int(frame[SKILL_SELECTED_BAR_Y, x, 1]),
+                       int(frame[SKILL_SELECTED_BAR_Y, x, 2]))
+            if 170 <= r <= 240 and 15 <= g <= 80 and 15 <= b <= 80 and (r - g) >= 110:
+                hits += 1
+        return hits >= 3
+
+    slots = SKILL_SLOTS_5 if slot_count == 5 else SKILL_SLOTS_3
+    if not (0 <= slot_idx < len(slots)):
+        return False
+    cx = slots[slot_idx][0]
+    x1 = max(0, cx - 44)
+    x2 = min(1280, cx + 44)
+    strip = frame[655:672, x1:x2]
+    red_mask = (
+        (strip[:, :, 2] >= 170)
+        & (strip[:, :, 1] <= 85)
+        & (strip[:, :, 0] <= 85)
+        & ((strip[:, :, 2].astype(np.int16) - strip[:, :, 1].astype(np.int16)) >= 105)
+    )
+    return _ratio(red_mask) >= 0.25
+
+
+def find_selected_skill_slot(frame: Optional[np.ndarray], slot_count: int = 3) -> Optional[int]:
+    """Return index of currently raised EX skill card (0..slot_count-1), or None."""
+    if not _valid_frame(frame):
+        return None
+    count = 5 if slot_count == 5 else 3
+    for idx in range(count):
+        if is_skill_slot_selected(frame, idx, slot_count=count):
+            return idx
+    return None
+
+
+def find_ally_target_points(frame: Optional[np.ndarray], max_points: int = 4) -> List[Tuple[int, int]]:
+    """Locate visible student body tap points directly below green ally HP bars, with safe fallbacks."""
+    points: List[Tuple[int, int]] = []
+    if _valid_frame(frame):
+        assert frame is not None
+        roi = frame[130:540, 80:920]
+        # Bright ally HP green bar (G strongly dominates R & B even in V~90 aiming overlay)
+        b = roi[:, :, 0].astype(np.int16)
+        g = roi[:, :, 1].astype(np.int16)
+        r = roi[:, :, 2].astype(np.int16)
+        green_mask = ((g >= 150) & ((g - r) >= 45) & ((g - b) >= 45)).astype(np.uint8)
+        n_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(green_mask, connectivity=8)
+        bars: List[Tuple[int, int, int]] = []
+        for i in range(1, n_labels):
+            bw = int(stats[i, cv2.CC_STAT_WIDTH])
+            bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+            if 18 <= bw <= 90 and 2 <= bh <= 14 and (bw / max(1, bh)) >= 2.5:
+                cx = int(round(centroids[i][0])) + 80
+                cy = int(round(centroids[i][1])) + 130
+                bars.append((bw, cx, min(555, cy + 42)))
+        bars.sort(key=lambda t: t[0], reverse=True)
+        for _bw, cx, cy in bars:
+            if all(abs(cx - px) > 38 or abs(cy - py) > 38 for px, py in points):
+                points.append((cx, cy))
+                if len(points) >= max_points:
+                    break
+
+    for fx, fy in ALLY_FALLBACK_TARGETS_XY:
+        if len(points) >= max_points:
+            break
+        if all(abs(fx - px) > 35 or abs(fy - py) > 35 for px, py in points):
+            points.append((fx, fy))
+    return points
+
+
+def compute_skill_cast_schedule(duration_sec: float, cast_count: Optional[int] = None) -> List[float]:
+    """Compute recording-relative trigger times (sec) for automated AUTO-off manual EX casts."""
+    if duration_sec <= 0:
+        # Manual-stop mode: trigger periodically every 28s starting at 16s
+        n = cast_count if (cast_count is not None and cast_count > 0) else 6
+        return [round(16.0 + 28.0 * i, 2) for i in range(n)]
+
+    if duration_sec < 12.0:
+        return []
+
+    if cast_count is None:
+        if duration_sec >= 80.0:
+            n = 3
+        elif duration_sec >= 35.0:
+            n = 2
+        else:
+            n = 1
+    else:
+        n = max(0, int(cast_count))
+
+    if n == 0:
+        return []
+    if n == 1:
+        return [round(max(4.0, min(duration_sec - 9.0, duration_sec * 0.35)), 2)]
+
+    start_t = min(18.0, max(5.0, duration_sec * 0.20))
+    end_t = max(start_t, duration_sec - 12.0)
+    if end_t - start_t < 6.0:
+        return [round(start_t, 2)]
+    step = (end_t - start_t) / float(n - 1)
+    return [round(start_t + step * i, 2) for i in range(n)]
+
+
+def run_manual_skill_cast_cycle(
+    *,
+    driver: AdbDriver,
+    stop_event: threading.Event,
+    slot_count: int = 3,
+    round_index: int = 0,
+    hold_aim_sec: float = 1.8,
+    mark_fn: Optional[Callable[[], Any]] = None,
+    on_stage: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """Execute one safe AUTO-off -> raise EX card -> hold dark-screen aiming -> cast -> AUTO-on cycle.
+
+    Never raises fatal errors so recording always continues uninterrupted.
+    """
+    def _stage(msg: str) -> None:
+        if on_stage:
+            on_stage(msg)
+
+    slots = SKILL_SLOTS_5 if slot_count == 5 else SKILL_SLOTS_3
+    n_slots = len(slots)
+
+    cur = driver.capture()
+    if not is_combat_hud(cur):
+        return {"attempted": False, "aimed": False, "casted": False, "reason": "not_in_combat"}
+
+    # 1. Pause AUTO so the AI doesn't immediately spend cost before we raise a skill card
+    if is_auto_enabled(cur):
+        _stage(f"技能暗屏 #{round_index + 1}：暂关 AUTO…")
+        for _ in range(3):
+            if stop_event.is_set():
+                return {"attempted": False, "aimed": False, "casted": False, "reason": "stopped"}
+            driver.tap(*COMBAT_AUTO_XY, sleep_after=0.35)
+            cur = driver.capture()
+            if not is_auto_enabled(cur):
+                break
+
+    if stop_event.is_set():
+        return {"attempted": False, "aimed": False, "casted": False, "reason": "stopped"}
+
+    # 2. Try rotating EX skill slots until one raises into bullet-time aiming dark-screen
+    selected_slot: Optional[int] = find_selected_skill_slot(cur, slot_count=n_slots)
+    tapped_slot: Optional[int] = None
+    aimed = False
+    casted = False
+
+    if selected_slot is None:
+        for offset in range(n_slots):
+            if stop_event.is_set():
+                break
+            idx = (round_index + offset) % n_slots
+            sx, sy = slots[idx]
+            tapped_slot = idx
+            _stage(f"技能暗屏 #{round_index + 1}：尝试提起技能卡 {idx + 1}…")
+            driver.tap(sx, sy, sleep_after=0.45)
+            cur = driver.capture()
+            selected_slot = find_selected_skill_slot(cur, slot_count=n_slots)
+            if selected_slot is not None:
+                break
+            # If HUD disappeared right after tap, a non-targeted instant EX 2D animation fired!
+            if not is_combat_hud(cur):
+                casted = True
+                break
+
+    # 3. Hold real V~90 bullet-time aiming dark-screen, auto-mark frame, then cast
+    if selected_slot is not None and not stop_event.is_set():
+        aimed = True
+        if mark_fn is not None:
+            try:
+                mark_fn()
+            except Exception:
+                pass
+        _stage(f"技能暗屏 #{round_index + 1}：保持瞄准暗屏 {hold_aim_sec:.1f}s…")
+        if _sleep_interruptible(stop_event, hold_aim_sec):
+            # Recording stopped mid-aim; cancel raised card cleanly
+            sx, _ = slots[selected_slot]
+            driver.tap(sx, 658, sleep_after=0.2)
+            return {"attempted": True, "aimed": True, "casted": False, "slot": selected_slot, "reason": "stopped_mid_aim"}
+
+        # Pass A: try enemy / ground / directional battlefield target first
+        ex, ey = ENEMY_CAST_TARGETS_XY[round_index % len(ENEMY_CAST_TARGETS_XY)]
+        _stage(f"技能暗屏 #{round_index + 1}：释放 EX 技能…")
+        driver.tap(ex, ey, sleep_after=0.45)
+        cur = driver.capture()
+        still_sel = find_selected_skill_slot(cur, slot_count=n_slots)
+
+        if still_sel is None:
+            casted = True
+        else:
+            # Pass B: ally-targeted buff/heal EX (e.g. Kisaki / Ako / Himari / Swimsuit Seia)
+            ally_pts = find_ally_target_points(cur, max_points=3)
+            for ax, ay in ally_pts:
+                if stop_event.is_set():
+                    break
+                driver.tap(ax, ay, sleep_after=0.40)
+                cur = driver.capture()
+                still_sel = find_selected_skill_slot(cur, slot_count=n_slots)
+                if still_sel is None:
+                    casted = True
+                    break
+
+            # Pass C: safety cancel if card is still raised so game never stays in slow-mo
+            if still_sel is not None and not stop_event.is_set():
+                sx, _ = slots[still_sel]
+                driver.tap(sx, 658, sleep_after=0.30)
+
+    # 4. Restore AUTO ON once combat HUD is back (wait briefly if a 2D EX cutscene is playing)
+    if not stop_event.is_set():
+        _sleep_interruptible(stop_event, 0.85)
+        wait_hud_deadline = time.monotonic() + 3.5
+        while not stop_event.is_set() and time.monotonic() < wait_hud_deadline:
+            cur = driver.capture()
+            if is_combat_hud(cur):
+                break
+            _sleep_interruptible(stop_event, 0.35)
+
+        if not stop_event.is_set() and is_combat_hud(cur) and not is_auto_enabled(cur):
+            _stage(f"技能暗屏 #{round_index + 1}：恢复 AUTO…")
+            for _ in range(3):
+                if stop_event.is_set():
+                    break
+                driver.tap(*COMBAT_AUTO_XY, sleep_after=0.35)
+                chk = driver.capture()
+                if is_auto_enabled(chk):
+                    break
+
+        if not stop_event.is_set():
+            _stage(f"技能暗屏 #{round_index + 1} 完成，继续无损录制…")
+
+    return {
+        "attempted": True,
+        "aimed": aimed,
+        "casted": casted,
+        "slot": selected_slot if selected_slot is not None else tapped_slot,
+    }
+
+
+class CombatSkillChoreographer:
+    """Background daemon that injects realistic AUTO-off manual EX aiming + casts during recording."""
+
+    def __init__(
+        self,
+        *,
+        driver: AdbDriver,
+        duration_sec: float,
+        slot_count: int = 3,
+        cast_count: Optional[int] = None,
+        hold_aim_sec: float = 1.8,
+        ready_event: Optional[threading.Event] = None,
+        mark_fn: Optional[Callable[[], Any]] = None,
+        on_stage: Optional[Callable[[str], None]] = None,
+        on_cast_done: Optional[Callable[[Dict[str, Any]], None]] = None,
+    ):
+        self.driver = driver
+        self.duration_sec = float(duration_sec)
+        self.slot_count = int(slot_count or 3)
+        self.schedule = compute_skill_cast_schedule(self.duration_sec, cast_count=cast_count)
+        self.hold_aim_sec = float(hold_aim_sec)
+        self.ready_event = ready_event
+        self.mark_fn = mark_fn
+        self.on_stage = on_stage
+        self.on_cast_done = on_cast_done
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.completed_cycles: List[Dict[str, Any]] = []
+
+    def start(self) -> None:
+        if not self.schedule:
+            return
+        self._thread = threading.Thread(
+            target=self._run,
+            name="battle-skill-choreo",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop_and_join(self, timeout: float = 3.0) -> None:
+        self._stop.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+    def _run(self) -> None:
+        if self.ready_event is not None:
+            # Wait up to 10s for battle_worker to start streaming frame 0
+            deadline = time.monotonic() + 10.0
+            while not self._stop.is_set() and not self.ready_event.is_set() and time.monotonic() < deadline:
+                self._stop.wait(0.1)
+            if self._stop.is_set():
+                return
+
+        t0 = time.monotonic()
+        for round_idx, target_sec in enumerate(self.schedule):
+            wait_sec = target_sec - (time.monotonic() - t0)
+            if wait_sec > 0 and _sleep_interruptible(self._stop, wait_sec):
+                return
+            if self._stop.is_set():
+                return
+            try:
+                res = run_manual_skill_cast_cycle(
+                    driver=self.driver,
+                    stop_event=self._stop,
+                    slot_count=self.slot_count,
+                    round_index=round_idx,
+                    hold_aim_sec=self.hold_aim_sec,
+                    mark_fn=self.mark_fn,
+                    on_stage=self.on_stage,
+                )
+                self.completed_cycles.append(res)
+                if self.on_cast_done:
+                    self.on_cast_done(res)
+            except Exception:
+                # Never interrupt an active lossless recording due to transient ADB tap/capture hiccup
+                pass
 
 
 def is_notice_confirm_popup(frame: Optional[np.ndarray]) -> bool:

@@ -942,6 +942,10 @@ final class CaptureViewModel {
         battleState?.autoFormationReady ?? false
     }
 
+    var battleAutoSkillCasts: Bool {
+        battleState?.autoSkillCasts ?? false
+    }
+
     var battlePendingCount: Int {
         battleState?.items.filter { !$0.recorded }.count ?? 0
     }
@@ -1122,7 +1126,8 @@ final class CaptureViewModel {
                 serial: selectedSerial,
                 itemId: activeBattleItem?.id,
                 fps: effectiveBattleFPS,
-                duration: effectiveBattleDuration
+                duration: effectiveBattleDuration,
+                autoSkillCasts: battleAutoSkillCasts
             )
             self.battleState = st
             self.wasBattleRecording = st.live.recording
@@ -1211,7 +1216,8 @@ final class CaptureViewModel {
                 repoRoot: repoRoot,
                 serial: selectedSerial,
                 fps: battleFPSOverride,
-                duration: battleDurationOverride
+                duration: battleDurationOverride,
+                autoSkillCasts: battleAutoSkillCasts
             )
             self.battleState = st
             self.wasBattleAutoRunning = st.autorun?.running ?? false
@@ -1232,6 +1238,21 @@ final class CaptureViewModel {
             ensureBattlePollTimer()
         } catch {
             showBanner("中止失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    func toggleBattleAutoSkillCasts() async {
+        guard let client, !battleLive.recording, !battleAutoRun.running else { return }
+        let next = !battleAutoSkillCasts
+        do {
+            self.battleState = try await client.battleUpdatePlan(repoRoot: repoRoot, autoSkillCasts: next)
+            if soundEnabled { SoundFeedback.playStep() }
+            showBanner(
+                next ? "已开启「技能暗屏」：录中将自动暂关 AUTO 放 2–3 次 EX" : "已关闭「技能暗屏」（保持纯 AUTO）",
+                isError: false
+            )
+        } catch {
+            showBanner("切换失败：\(error.localizedDescription)", isError: true)
         }
     }
 

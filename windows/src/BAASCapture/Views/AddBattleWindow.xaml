@@ -76,10 +76,11 @@
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="时长" FontSize="11" Foreground="{DynamicResource ThemeTextSecondaryBrush}" Margin="0,0,0,4" />
                             <Border Background="{DynamicResource ThemeSurfaceControlBrush}" CornerRadius="6" Padding="2">
-                                <UniformGrid Columns="3">
-                                    <RadioButton x:Name="Dur50Radio" Content="50s" GroupName="AddBattleDur" IsChecked="True" Style="{StaticResource SegmentedOption}" Padding="4,4" />
-                                    <RadioButton x:Name="Dur60Radio" Content="60s" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="4,4" />
-                                    <RadioButton x:Name="Dur0Radio" Content="手动停" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="4,4" />
+                                <UniformGrid Columns="4">
+                                    <RadioButton x:Name="Dur50Radio" Content="50s" GroupName="AddBattleDur" IsChecked="True" Style="{StaticResource SegmentedOption}" Padding="2,4" />
+                                    <RadioButton x:Name="Dur60Radio" Content="60s" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="2,4" />
+                                    <RadioButton x:Name="Dur90Radio" Content="90s" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="2,4" />
+                                    <RadioButton x:Name="Dur0Radio" Content="手动" GroupName="AddBattleDur" Style="{StaticResource SegmentedOption}" Padding="2,4" />
                                 </UniformGrid>
                             </Border>
                         </StackPanel>

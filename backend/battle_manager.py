@@ -159,6 +159,7 @@ class BattleRecorderManager:
         self._autorun: Dict[str, Any] = self._idle_autorun()
         self._autorun_stop: Optional[threading.Event] = None
         self._autorun_assemble_proc: Optional[subprocess.Popen] = None
+        self._choreo: Optional[battle_autorun.CombatSkillChoreographer] = None
         self._last_result: Optional[Dict[str, Any]] = None
         self._active_item_id: Optional[str] = None
 
@@ -215,6 +216,7 @@ class BattleRecorderManager:
             "sizeMb": 0.0,
             "latP50Ms": 0.0,
             "markedCount": 0,
+            "skillCastsDone": 0,
             "error": None,
         }
 
@@ -231,6 +233,7 @@ class BattleRecorderManager:
             "datasetRoot": default_battle_dataset_root(self.default_repo),
             "server": "Global",
             "language": "zh-tw",
+            "autoSkillCasts": False,
             "updatedAt": None,
             "items": [],
         }
@@ -257,6 +260,7 @@ class BattleRecorderManager:
         dataset_root: Optional[str] = None,
         server: Optional[str] = None,
         language: Optional[str] = None,
+        auto_skill_casts: Optional[bool] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             plan = self.load_plan()
@@ -266,6 +270,8 @@ class BattleRecorderManager:
                 plan["server"] = server.strip()
             if language is not None and language.strip():
                 plan["language"] = language.strip()
+            if auto_skill_casts is not None:
+                plan["autoSkillCasts"] = bool(auto_skill_casts)
             if items is not None:
                 normalized: List[Dict[str, Any]] = []
                 for idx, raw in enumerate(items, start=1):
@@ -416,6 +422,7 @@ class BattleRecorderManager:
                 "datasetRoot": dataset_root,
                 "server": plan["server"],
                 "language": plan["language"],
+                "autoSkillCasts": bool(plan.get("autoSkillCasts", False)),
                 "recorderPythonReady": py_path is not None,
                 "recorderPythonPath": py_path or "",
                 "autoFormationReady": formation_repo is not None,
@@ -570,6 +577,7 @@ class BattleRecorderManager:
         item_id: Optional[str] = None,
         fps_override: Optional[float] = None,
         duration_override: Optional[float] = None,
+        auto_skill_casts: Optional[bool] = None,
         repo_root: str = "",
     ) -> Dict[str, Any]:
         if not serial:
@@ -674,16 +682,50 @@ class BattleRecorderManager:
         with self._lock:
             self._proc = proc
 
+        ready_event = threading.Event()
+        enable_skill_casts = (
+            bool(auto_skill_casts)
+            if auto_skill_casts is not None
+            else bool(plan.get("autoSkillCasts", False))
+        )
+        choreo: Optional[battle_autorun.CombatSkillChoreographer] = None
+        if enable_skill_casts:
+            effective_adb = adb_path or adb_manager.find_adb_binary()
+            driver = battle_autorun.AdbDriver(serial=serial, adb_path=effective_adb)
+            choreo = battle_autorun.CombatSkillChoreographer(
+                driver=driver,
+                duration_sec=duration,
+                slot_count=int(target_item.get("slotCount") or 3),
+                ready_event=ready_event,
+                mark_fn=self.mark_frame,
+                on_cast_done=self._on_skill_cast_done,
+            )
+            with self._lock:
+                self._choreo = choreo
+            choreo.start()
+
         threading.Thread(
             target=self._watch_worker,
-            args=(proc, target_item["id"], sample_id),
+            args=(proc, target_item["id"], sample_id, ready_event, choreo),
             name=f"battle-watch-{sample_id}",
             daemon=True,
         ).start()
 
         return self.get_state(repo_root)
 
-    def _watch_worker(self, proc: subprocess.Popen, item_id: str, sample_id: str) -> None:
+    def _on_skill_cast_done(self, res: Dict[str, Any]) -> None:
+        if res.get("aimed") or res.get("casted"):
+            with self._lock:
+                self._live["skillCastsDone"] = int(self._live.get("skillCastsDone", 0)) + 1
+
+    def _watch_worker(
+        self,
+        proc: subprocess.Popen,
+        item_id: str,
+        sample_id: str,
+        ready_event: Optional[threading.Event] = None,
+        choreo: Optional[battle_autorun.CombatSkillChoreographer] = None,
+    ) -> None:
         done_payload: Optional[Dict[str, Any]] = None
         err_msg: Optional[str] = None
         try:
@@ -697,7 +739,12 @@ class BattleRecorderManager:
                 except Exception:
                     continue
                 kind = ev.get("event")
-                if kind == "status":
+                if kind == "ready":
+                    if ready_event is not None:
+                        ready_event.set()
+                elif kind == "status":
+                    if ready_event is not None and not ready_event.is_set():
+                        ready_event.set()
                     with self._lock:
                         self._live.update({
                             "elapsedSec": float(ev.get("elapsedSec", 0.0)),
@@ -721,6 +768,14 @@ class BattleRecorderManager:
                 err_msg = stderr_txt or f"录制进程异常退出 (code {rc})"
         except Exception as exc:
             err_msg = str(exc)
+        finally:
+            if ready_event is not None:
+                ready_event.set()
+            if choreo is not None:
+                choreo.stop_and_join(timeout=2.5)
+                with self._lock:
+                    if self._choreo is choreo:
+                        self._choreo = None
 
         if done_payload is not None:
             results = self._load_results()
@@ -757,9 +812,12 @@ class BattleRecorderManager:
     def stop_recording(self) -> Dict[str, Any]:
         with self._lock:
             proc = self._proc
+            choreo = self._choreo
             if proc is None or proc.poll() is not None:
                 return {"ok": True, "stopping": False}
             self._live["stopping"] = True
+        if choreo is not None:
+            choreo._stop.set()
         try:
             if proc.stdin:
                 proc.stdin.write("stop\n")
@@ -898,6 +956,8 @@ class BattleRecorderManager:
         item: Dict[str, Any],
         fps_override: Optional[float],
         duration_override: Optional[float],
+        auto_skill_casts: bool = False,
+        on_stage: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         fps = float(fps_override if fps_override is not None else item.get("fps", 30.0))
         duration = float(duration_override if duration_override is not None else item.get("duration", 50.0))
@@ -959,7 +1019,25 @@ class BattleRecorderManager:
         )
         with self._lock:
             self._proc = proc
-        self._watch_worker(proc, item["id"], sample_id)
+
+        ready_event = threading.Event()
+        choreo: Optional[battle_autorun.CombatSkillChoreographer] = None
+        if auto_skill_casts:
+            driver = battle_autorun.AdbDriver(serial=serial, adb_path=adb_path)
+            choreo = battle_autorun.CombatSkillChoreographer(
+                driver=driver,
+                duration_sec=duration,
+                slot_count=int(item.get("slotCount") or 3),
+                ready_event=ready_event,
+                mark_fn=self.mark_frame,
+                on_stage=on_stage,
+                on_cast_done=self._on_skill_cast_done,
+            )
+            with self._lock:
+                self._choreo = choreo
+            choreo.start()
+
+        self._watch_worker(proc, item["id"], sample_id, ready_event, choreo)
         with self._lock:
             err = self._live.get("error")
             last_res = dict(self._last_result) if self._last_result else None
@@ -976,6 +1054,7 @@ class BattleRecorderManager:
         item_ids: Optional[List[str]] = None,
         fps_override: Optional[float] = None,
         duration_override: Optional[float] = None,
+        auto_skill_casts: Optional[bool] = None,
         repo_root: str = "",
         reenter_after_last: bool = True,
     ) -> Dict[str, Any]:
@@ -1033,6 +1112,11 @@ class BattleRecorderManager:
         effective_repo = repo_root or self.default_repo
         server_name = str(plan.get("server") or "Global")
         lang_name = str(plan.get("language") or "zh-tw")
+        effective_skill_casts = (
+            bool(auto_skill_casts)
+            if auto_skill_casts is not None
+            else bool(plan.get("autoSkillCasts", False))
+        )
         pending_snapshot = [dict(it) for it in pending]
         plan_snapshot = dict(plan)
 
@@ -1075,6 +1159,15 @@ class BattleRecorderManager:
                         item=item,
                         fps_override=fps_override,
                         duration_override=duration_override,
+                        auto_skill_casts=effective_skill_casts,
+                        on_stage=lambda s: _on_progress({
+                            "itemId": item["id"],
+                            "itemTitle": str(item.get("title") or item["id"]),
+                            "currentIndex": int(self._autorun.get("currentIndex", 0)),
+                            "totalCount": int(self._autorun.get("totalCount", len(pending_snapshot))),
+                            "completedCount": int(self._autorun.get("completedCount", 0)),
+                            "stage": s,
+                        }),
                     ),
                     on_progress=_on_progress,
                     repo_root=effective_repo,

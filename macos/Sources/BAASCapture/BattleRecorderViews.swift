@@ -259,7 +259,7 @@ struct BattleMissionSection: View {
                 }
             }
 
-            // Quick FPS & Duration Overrides
+            // Quick FPS & Duration Overrides (Row A)
             HStack(spacing: 6) {
                 HStack(spacing: 2) {
                     ForEach([30.0, 10.0], id: \.self) { fpsVal in
@@ -285,7 +285,7 @@ struct BattleMissionSection: View {
                 .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                 HStack(spacing: 2) {
-                    ForEach([(50.0, "50s"), (60.0, "60s"), (0.0, "手动停")], id: \.0) { durVal, label in
+                    ForEach([(50.0, "50s"), (60.0, "60s"), (90.0, "90s"), (0.0, "手动")], id: \.0) { durVal, label in
                         let selected = Int(vm.effectiveBattleDuration.rounded()) == Int(durVal)
                         Button {
                             vm.battleDurationOverride = durVal
@@ -293,7 +293,7 @@ struct BattleMissionSection: View {
                             Text(label)
                                 .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
                                 .foregroundStyle(selected ? .white : theme.textSecondary)
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 6.5)
                                 .frame(height: 22)
                                 .background(
                                     selected ? theme.accent : Color.clear,
@@ -306,6 +306,36 @@ struct BattleMissionSection: View {
                 }
                 .padding(2)
                 .background(theme.surfaceControl, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                Spacer(minLength: 0)
+            }
+
+            // Skill Aiming Dark-Screen Toggle + Unattended Auto-Run Queue (Row B)
+            HStack(spacing: 6) {
+                Button {
+                    Task { await vm.toggleBattleAutoSkillCasts() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: vm.battleAutoSkillCasts ? "sparkles.rectangle.stack.fill" : "sparkles.rectangle.stack")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(vm.battleAutoSkillCasts ? "技能暗屏: 开" : "技能暗屏: 关")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .foregroundStyle(vm.battleAutoSkillCasts ? theme.emerald : theme.textSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(
+                        (vm.battleAutoSkillCasts ? theme.emerald : theme.textMuted).opacity(vm.battleAutoSkillCasts ? 0.14 : 0.10),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder((vm.battleAutoSkillCasts ? theme.emerald : theme.hairlineStrong).opacity(vm.battleAutoSkillCasts ? 0.35 : 0.8))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(live.recording || vm.battleAutoRun.running)
+                .help("录屏中途自动暂关 AUTO 2–3 次，提起 EX 技能卡保持 ~1.8s 录制真实暗屏瞄准帧并施放，随后恢复 AUTO（自动标难例）")
 
                 Spacer()
 
@@ -390,7 +420,12 @@ struct BattleMissionSection: View {
                         Circle()
                             .fill(theme.crimson)
                             .frame(width: 7, height: 7)
-                        Text(live.stopping ? "正在封装无损 MCAP…" : "正在无损录制 1280×720")
+                        let castsDone = live.skillCastsDone ?? 0
+                        Text(
+                            live.stopping
+                                ? "正在封装无损 MCAP…"
+                                : (castsDone > 0 ? "正在无损录制 · 技能 \(castsDone)" : "正在无损录制 1280×720")
+                        )
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(theme.crimson)
                         Spacer()
@@ -882,6 +917,7 @@ struct AddBattleItemSheet: View {
                 Picker("时长", selection: $duration) {
                     Text("50 秒自动停").tag(50.0)
                     Text("60 秒自动停").tag(60.0)
+                    Text("90 秒自动停").tag(90.0)
                     Text("手动停止").tag(0.0)
                 }
                 TextField("操作提示", text: $note)

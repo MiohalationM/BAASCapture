@@ -272,6 +272,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
     public BattleAssembleStatus BattleAssemble => BattleState?.Assemble ?? BattleAssembleStatus.Idle;
     public BattleAutoRunStatus BattleAutoRun => BattleState?.Autorun ?? BattleAutoRunStatus.Idle;
     public bool AutoFormationReady => BattleState?.AutoFormationReady ?? false;
+    public bool BattleAutoSkillCasts => BattleState?.AutoSkillCasts ?? false;
     public int BattlePendingCount => BattleState?.Items.Count(i => !i.Recorded) ?? 0;
 
     public bool CanAssembleActiveBattle =>
@@ -1585,7 +1586,8 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 serial: SelectedSerial,
                 itemId: ActiveBattleItem?.Id,
                 fps: EffectiveBattleFps,
-                duration: EffectiveBattleDuration
+                duration: EffectiveBattleDuration,
+                autoSkillCasts: BattleAutoSkillCasts
             );
             BattleState = st;
             _wasBattleRecording = st.Live.Recording;
@@ -1701,7 +1703,8 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
                 repoRoot: RepoRoot,
                 serial: SelectedSerial,
                 fps: BattleFpsOverride,
-                duration: BattleDurationOverride
+                duration: BattleDurationOverride,
+                autoSkillCasts: BattleAutoSkillCasts
             );
             BattleState = st;
             _wasBattleAutoRunning = st.Autorun?.Running ?? false;
@@ -1728,6 +1731,25 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         catch (Exception ex)
         {
             ShowBanner($"中止失败：{ex.Message}", isError: true);
+        }
+    }
+
+    public async Task ToggleBattleAutoSkillCastsAsync()
+    {
+        if (_client is null || BattleLive.Recording || BattleAutoRun.Running) return;
+        var next = !BattleAutoSkillCasts;
+        try
+        {
+            BattleState = await _client.BattleUpdatePlanAsync(RepoRoot, autoSkillCasts: next);
+            if (SoundEnabled) SoundFeedback.PlayStep();
+            ShowBanner(
+                next ? "已开启「技能暗屏」：录中将自动暂关 AUTO 放 2–3 次 EX" : "已关闭「技能暗屏」（保持纯 AUTO）",
+                isError: false
+            );
+        }
+        catch (Exception ex)
+        {
+            ShowBanner($"切换失败：{ex.Message}", isError: true);
         }
     }
 
@@ -1869,6 +1891,7 @@ public sealed class CaptureViewModel : INotifyPropertyChanged, IDisposable
         Notify(nameof(BattleAssemble));
         Notify(nameof(BattleAutoRun));
         Notify(nameof(AutoFormationReady));
+        Notify(nameof(BattleAutoSkillCasts));
         Notify(nameof(BattlePendingCount));
         Notify(nameof(CanAssembleActiveBattle));
         Notify(nameof(CanStartBattleAutoRun));

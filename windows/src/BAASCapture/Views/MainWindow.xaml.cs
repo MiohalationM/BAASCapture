@@ -86,6 +86,7 @@ public partial class MainWindow : Window
             case nameof(CaptureViewModel.BattleAssemble):
             case nameof(CaptureViewModel.BattleAutoRun):
             case nameof(CaptureViewModel.AutoFormationReady):
+            case nameof(CaptureViewModel.BattleAutoSkillCasts):
             case nameof(CaptureViewModel.BattlePendingCount):
             case nameof(CaptureViewModel.CanAssembleActiveBattle):
             case nameof(CaptureViewModel.CanStartBattleAutoRun):
@@ -1043,7 +1044,15 @@ public partial class MainWindow : Window
         ApplyPillToggle(BattleFps10Button, BattleFps10Border, BattleFps10Text, curFps == 10, controlsEnabled);
         ApplyPillToggle(BattleDur50Button, BattleDur50Border, BattleDur50Text, curDur == 50, controlsEnabled);
         ApplyPillToggle(BattleDur60Button, BattleDur60Border, BattleDur60Text, curDur == 60, controlsEnabled);
+        ApplyPillToggle(BattleDur90Button, BattleDur90Border, BattleDur90Text, curDur == 90, controlsEnabled);
         ApplyPillToggle(BattleDur0Button, BattleDur0Border, BattleDur0Text, curDur == 0, controlsEnabled);
+
+        var skillOn = _vm.BattleAutoSkillCasts;
+        BattleSkillCastToggleButton.IsEnabled = controlsEnabled;
+        BattleSkillCastToggleText.Text = skillOn ? "技能暗屏: 开" : "技能暗屏: 关";
+        BattleSkillCastToggleText.Foreground = ResBrush(skillOn ? "ThemeEmeraldBrush" : "ThemeTextSecondaryBrush");
+        BattleSkillCastToggleBorder.Background = ResBrush(skillOn ? "ThemeEmeraldSoftBrush" : "ThemeSurfaceControlBrush");
+        BattleSkillCastToggleBorder.BorderBrush = ResBrush(skillOn ? "ThemeEmeraldBrush" : "ThemeHairlineStrongBrush");
 
         if (ar.Running)
         {
@@ -1084,7 +1093,10 @@ public partial class MainWindow : Window
         if (live.Recording)
         {
             BattleLiveTelemetryCard.Visibility = Visibility.Visible;
-            BattleLiveStatusText.Text = live.Stopping ? "正在封装无损 MCAP…" : "正在无损录制 1280×720";
+            var castsDone = live.SkillCastsDone ?? 0;
+            BattleLiveStatusText.Text = live.Stopping
+                ? "正在封装无损 MCAP…"
+                : (castsDone > 0 ? $"正在无损录制 · 技能 {castsDone}" : "正在无损录制 1280×720");
             BattleLiveTimeText.Text = FormatBattleTime(live.ElapsedSec, live.DurationSec);
             BattleLiveFpsText.Text = live.ActualFps.ToString("0.0", CultureInfo.InvariantCulture);
             BattleLiveFpsText.Foreground = BattleFpsBrush(live.ActualFps, live.TargetFps);
@@ -1764,7 +1776,11 @@ public partial class MainWindow : Window
     private void BattleFps10Button_Click(object sender, RoutedEventArgs e) => _vm.BattleFpsOverride = 10.0;
     private void BattleDur50Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 50.0;
     private void BattleDur60Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 60.0;
+    private void BattleDur90Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 90.0;
     private void BattleDur0Button_Click(object sender, RoutedEventArgs e) => _vm.BattleDurationOverride = 0.0;
+
+    private async void BattleSkillCastToggleButton_Click(object sender, RoutedEventArgs e) =>
+        await _vm.ToggleBattleAutoSkillCastsAsync();
 
     private async void BattleAssembleButton_Click(object sender, RoutedEventArgs e) =>
         await _vm.AssembleActiveBattleTeamAsync();
