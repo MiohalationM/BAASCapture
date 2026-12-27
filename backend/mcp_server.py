@@ -642,7 +642,7 @@ class MCPDispatcher:
                 "result": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "baas-capture-mcp", "version": "0.6.0"},
+                    "serverInfo": {"name": "baas-capture-mcp", "version": "0.7.0"},
                 },
             }
 

@@ -4,8 +4,8 @@ public enum AppBrand {
     public static let displayName = "BAAS Capture"
     public static let asciiSlug = "baascapture"
     public static let bundleIdentifier = "io.github.miohalationm.baascapture"
-    public static let defaultVersion = "0.6.0"
-    public static let defaultBuild = "6"
+    public static let defaultVersion = "0.7.0"
+    public static let defaultBuild = "7"
     public static let copyright = "Copyright © 2026 MiohalationM"
 
     public static var marketingVersion: String {

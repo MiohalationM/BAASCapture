@@ -8,8 +8,8 @@ ROOT_DIR="$(cd "$MACOS_DIR/.." && pwd)"
 APP_NAME="BAAS Capture"
 EXEC_NAME="BAASCapture"
 BUNDLE_ID="io.github.miohalationm.baascapture"
-VERSION="${VERSION:-0.6.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-6}"
+VERSION="${VERSION:-0.7.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-7}"
 BUILD_DMG=0
 for arg in "$@"; do
   case "$arg" in
