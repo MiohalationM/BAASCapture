@@ -10,6 +10,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which platform jobs to run (backend always runs)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - backend
 
 permissions:
   contents: read
@@ -19,41 +30,110 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  macos:
-    name: macOS (Swift + Backend)
-    runs-on: macos-15
-    timeout-minutes: 20
+  backend:
+    name: Backend & Path Filter (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run_windows: ${{ steps.changes.outputs.run_windows }}
+      run_macos: ${{ steps.changes.outputs.run_macos }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Determine affected platforms
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TARGET: ${{ inputs.target }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          RUN_WIN="false"
+          RUN_MAC="false"
+
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            case "${INPUT_TARGET:-all}" in
+              all)     RUN_WIN="true";  RUN_MAC="true"  ;;
+              windows) RUN_WIN="true";  RUN_MAC="false" ;;
+              macos)   RUN_WIN="false"; RUN_MAC="true"  ;;
+              backend) RUN_WIN="false"; RUN_MAC="false" ;;
+            esac
+          else
+            BASE="${PR_BASE:-${PUSH_BEFORE:-}}"
+            if [[ -z "${BASE}" || "${BASE}" == "0000000000000000000000000000000000000000" ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+              RUN_WIN="true"
+              RUN_MAC="true"
+            else
+              CHANGED="$(git diff --name-only "${BASE}" HEAD)"
+              echo "Changed files:"
+              echo "${CHANGED}"
+              if printf '%s\n' "${CHANGED}" | grep -Eq '^(windows/|backend/|skills/|\.github/workflows/ci\.yml)'; then
+                RUN_WIN="true"
+              fi
+              if printf '%s\n' "${CHANGED}" | grep -Eq '^(macos/|skills/)'; then
+                RUN_MAC="true"
+              fi
+            fi
+          fi
+
+          echo "run_windows=${RUN_WIN}" >> "${GITHUB_OUTPUT}"
+          echo "run_macos=${RUN_MAC}" >> "${GITHUB_OUTPUT}"
+          echo "Decision -> run_windows=${RUN_WIN}, run_macos=${RUN_MAC}"
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
+      - name: Cache pip wheels
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ubuntu-py312-pip-cv2-numpy-v1
+
       - name: Install backend test dependencies
-        run: python -m pip install --upgrade pip opencv-python-headless numpy
+        run: python -m pip install --prefer-binary opencv-python-headless numpy
+
+      - name: Verify backend bundle parity across macOS & Windows build scripts
+        run: |
+          python - << 'PY'
+          from pathlib import Path
+
+          root = Path(".")
+          mac_script = (root / "macos/scripts/build-app.sh").read_text(encoding="utf-8")
+          win_script = (root / "windows/scripts/build-app.ps1").read_text(encoding="utf-8")
+          mac_only = {"vision_ocr_helper.swift"}
+
+          missing = []
+          for p in sorted((root / "backend").iterdir()):
+              if not p.is_file():
+                  continue
+              if p.name == "README.md" or p.name.startswith("."):
+                  continue
+              if p.suffix not in (".py", ".json", ".jar", ".swift"):
+                  continue
+              if p.name not in mac_script:
+                  missing.append(f"macos/scripts/build-app.sh missing backend/{p.name}")
+              if p.name not in mac_only and p.name not in win_script:
+                  missing.append(f"windows/scripts/build-app.ps1 missing backend/{p.name}")
+
+          if missing:
+              raise SystemExit("Bundle parity error:\n" + "\n".join(missing))
+          print("Backend bundle parity OK (macOS & Windows build scripts in sync).")
+          PY
 
       - name: Run shared Python backend tests
         run: python -m unittest discover -s backend/tests -v
 
-      - name: Build and verify macOS app bundle
-        run: ./macos/scripts/build-app.sh
-
-      - name: Verify bundle metadata and ad-hoc Hardened Runtime signature
-        run: |
-          plutil -lint "dist/BAAS Capture.app/Contents/Info.plist"
-          codesign --verify --deep --strict "dist/BAAS Capture.app"
-          if codesign -dvv "dist/BAAS Capture.app" 2>&1 | grep -q '^Authority='; then
-            echo "Unexpected signing authority found in ad-hoc build" >&2
-            exit 1
-          fi
-
   windows:
     name: Windows (.NET 8 WPF + Backend)
+    needs: [backend]
+    if: ${{ needs.backend.outputs.run_windows == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,9 +147,54 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Cache pip wheels
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/pip/Cache
+          key: windows-py312-pip-cv2-numpy-v1
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: windows-nuget-${{ hashFiles('windows/**/*.csproj') }}
+          restore-keys: |
+            windows-nuget-
+
       - name: Install backend test dependencies
-        run: python -m pip install --upgrade pip opencv-python-headless numpy
+        run: python -m pip install --prefer-binary opencv-python-headless numpy
 
       - name: Test and build Windows native app
         shell: pwsh
         run: ./windows/scripts/build-app.ps1
+
+  macos:
+    name: macOS (Swift Bundle)
+    needs: [backend]
+    if: ${{ needs.backend.outputs.run_macos == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: macos/.build
+          key: macos-swift-${{ hashFiles('macos/Package.swift', 'macos/Sources/**/*.swift', 'macos/Tests/**/*.swift') }}
+          restore-keys: |
+            macos-swift-
+
+      - name: Build and verify macOS app bundle
+        run: ./macos/scripts/build-app.sh
+
+      - name: Verify bundle metadata and ad-hoc Hardened Runtime signature
+        run: |
+          plutil -lint "dist/BAAS Capture.app/Contents/Info.plist"
+          codesign --verify --deep --strict "dist/BAAS Capture.app"
+          if codesign -dvv "dist/BAAS Capture.app" 2>&1 | grep -q '^Authority='; then
+            echo "Unexpected signing authority in ad-hoc build" >&2
+            exit 1
+          fi
