@@ -640,9 +640,6 @@ final class CaptureViewModel {
                remoteMode != workspaceMode {
                 workspaceMode = remoteMode
                 savePreferences()
-                if remoteMode == .battle {
-                    await refreshBattleState()
-                }
             }
             if let remoteRepo = state.repo,
                !remoteRepo.isEmpty,
@@ -667,11 +664,13 @@ final class CaptureViewModel {
                 navigator.gapsOnly = gaps
             }
             savePreferences()
-            if changedRepo {
+            if workspaceMode == .battle {
+                await refreshBattleState()
+            } else if changedRepo {
                 await reloadRepoAndSession()
             } else if changedLocaleOrMod {
                 await reloadModulesAndTasks()
-            } else if hasValidRepo && workspaceMode == .template {
+            } else if hasValidRepo {
                 await reloadTasks()
             }
             if workspaceMode == .template {
@@ -695,6 +694,8 @@ final class CaptureViewModel {
             if workspaceMode == .battle {
                 showBanner("已同步战斗录屏清单", isError: false)
             }
+        } else if applyRemoteControl && workspaceMode == .battle && battlePollTimer == nil {
+            await refreshBattleState()
         }
 
         if state.plansMtime != lastSeenPlansMtime && hasValidRepo {

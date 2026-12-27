@@ -167,6 +167,7 @@ def _ensure_matcher_imported(formation_repo: str):
         "is_outer_formation_screen": is_outer,
         "AmbiguousDualFormError": AmbiguousDualFormError,
         "supports_borrow": "borrow" in spec_fields,
+        "supports_notice_confirm": hasattr(_fm, "is_confirm_notice_popup_open"),
     }
 
 
@@ -419,12 +420,13 @@ def run_auto_formation(
             "当前 BAAS 分支的 FormationSpec 尚不支持自动借助战，请切换或 worktree 检出 PR #684（feat/auto-formation-hardening）"
         )
 
+    use_upstream_confirm = (mode == "qf") and bool(m.get("supports_notice_confirm", False))
     spec_kwargs: Dict[str, Any] = {
         "mode": mode,
         "strikers": resolved["strikers"],
         "specials": resolved["specials"],
         "strict_special_order": False,
-        "confirm": False,
+        "confirm": use_upstream_confirm,
     }
     if m.get("supports_borrow", False):
         spec_kwargs["borrow"] = resolved["borrow_uid"]
@@ -435,14 +437,19 @@ def run_auto_formation(
         raise RuntimeError(_friendly_error(res.error_code, res.error_message))
 
     # Confirm and wait for modal close animation back to outer launch screen
-    confirmed = False
-    if mode == "qf":
+    confirmed = bool(use_upstream_confirm and getattr(res, "confirmed", False))
+    if mode == "qf" and not confirmed:
         _stage("正在点击「確認」返回出击界面…")
         for _attempt in range(2):
             baas.click(*QF_MODAL_CONFIRM_XY, duration=0.55)
-            deadline = time.monotonic() + 2.2
+            deadline = time.monotonic() + 2.4
             while time.monotonic() < deadline:
                 cur = baas.get_screenshot_array()
+                if battle_autorun.is_notice_confirm_popup(cur):
+                    _stage("检测到跨部队调人确认弹窗，正在点击「確認」…")
+                    baas.click(*battle_autorun.NOTICE_CONFIRM_XY, duration=0.55)
+                    deadline = time.monotonic() + 2.4
+                    continue
                 if (not m["is_formation_screen"](cur, mode, server)) and m["is_outer_formation_screen"](cur, mode, server):
                     confirmed = True
                     break
