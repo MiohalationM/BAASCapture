@@ -46,6 +46,7 @@ ROOM_INFO_REENTER_XY = (1045, 546)   # Room Info popup -> cyan 再次進入 (wor
 ROOM_INFO_PRACTICE_XY_GLOBAL = (790, 544)  # 当期开放 總力戰 房間資訊 -> 模擬戰 (Global / JP)
 ROOM_INFO_PRACTICE_XY_CN = (808, 524)      # 当期开放 總力戰 房間資訊 -> 模拟战 (CN)
 FALLBACK_CONFIRM_XY = (640, 650)     # Neutral confirm tap if battle ended early
+BATTLE_COMPLETE_CONFIRM_XY = (1160, 665)  # Battle Complete / Result screen bottom-right cyan 確認
 
 # Official BAAS_Cpp 1280x720 EX skill card centers (3-slot normal/TA & 5-slot FRR)
 SKILL_SLOTS_3: Tuple[Tuple[int, int], ...] = (
@@ -907,6 +908,42 @@ def _enter_combat_and_enable_auto(
     _sleep_interruptible(stop_event, 0.5)
 
 
+def _try_pause_and_exit_to_lobby(
+    driver: AdbDriver,
+    stop_event: threading.Event,
+    on_stage: Callable[[str], None],
+) -> bool:
+    """From live combat HUD, open Pause -> click 前往大廳 -> confirm Notice. Returns True if confirmed."""
+    pause_frame: Optional[np.ndarray] = None
+    for _ in range(3):
+        if stop_event.is_set():
+            return False
+        driver.tap(*COMBAT_PAUSE_XY, sleep_after=0.55)
+        pause_frame = _wait_until(driver, stop_event, is_pause_modal, timeout_sec=3.0)
+        if pause_frame is not None:
+            break
+        cur_chk = driver.capture()
+        if not is_combat_hud(cur_chk):
+            return False
+    if stop_event.is_set() or pause_frame is None:
+        return False
+
+    on_stage("点击「前往大廳」保持 Boss 满血与学生未出战…")
+    driver.tap(*PAUSE_LOBBY_XY, sleep_after=0.55)
+    confirm = _wait_until(driver, stop_event, is_notice_confirm_popup, timeout_sec=4.0)
+    if stop_event.is_set():
+        return False
+    if confirm is None:
+        driver.tap(*PAUSE_LOBBY_XY, sleep_after=0.55)
+        confirm = _wait_until(driver, stop_event, is_notice_confirm_popup, timeout_sec=3.5)
+    if stop_event.is_set():
+        return False
+    if confirm is None:
+        raise RuntimeError("点击「前往大廳」后未弹出确认框，请检查模拟器")
+    driver.tap(*NOTICE_CONFIRM_XY, sleep_after=0.9)
+    return True
+
+
 def _exit_combat_to_lobby_and_reenter(
     driver: AdbDriver,
     stop_event: threading.Event,
@@ -921,45 +958,19 @@ def _exit_combat_to_lobby_and_reenter(
     if stop_event.is_set():
         return
 
+    exited_via_pause = False
     cur = driver.capture()
     if is_combat_hud(cur):
-        # Pause -> 前往大廳 -> 確認
-        pause_frame: Optional[np.ndarray] = None
-        for _ in range(3):
-            if stop_event.is_set():
-                return
-            driver.tap(*COMBAT_PAUSE_XY, sleep_after=0.55)
-            pause_frame = _wait_until(driver, stop_event, is_pause_modal, timeout_sec=3.0)
-            if pause_frame is not None:
-                break
-            cur_chk = driver.capture()
-            if not is_combat_hud(cur_chk):
-                cur = cur_chk
-                break
+        exited_via_pause = _try_pause_and_exit_to_lobby(driver, stop_event, on_stage)
         if stop_event.is_set():
             return
 
-        if pause_frame is not None:
-            on_stage("点击「前往大廳」保持 Boss 满血与学生未出战…")
-            driver.tap(*PAUSE_LOBBY_XY, sleep_after=0.55)
-            confirm = _wait_until(driver, stop_event, is_notice_confirm_popup, timeout_sec=4.0)
-            if stop_event.is_set():
-                return
-            if confirm is None:
-                driver.tap(*PAUSE_LOBBY_XY, sleep_after=0.55)
-                confirm = _wait_until(driver, stop_event, is_notice_confirm_popup, timeout_sec=3.5)
-            if stop_event.is_set():
-                return
-            if confirm is None:
-                raise RuntimeError("点击「前往大廳」后未弹出确认框，请检查模拟器")
-            driver.tap(*NOTICE_CONFIRM_XY, sleep_after=0.9)
-            cur = driver.capture()
-
-    # Wait for Mock Lobby with `再次進入` (also handles early battle-end Defeat/Victory/Tip screens)
+    # Wait for Mock Lobby with `再次進入` (also catches combat resuming after a P2/EX cutscene!)
     on_stage("等待返回模擬總力戰大厅…")
-    deadline = time.monotonic() + 26.0
+    deadline = time.monotonic() + 30.0
     landed_lobby: Optional[np.ndarray] = None
     last_fallback_tap = 0.0
+    fallback_step = 0
     while not stop_event.is_set() and time.monotonic() < deadline:
         cur = driver.capture()
         if is_mock_lobby_reenter(cur):
@@ -967,10 +978,21 @@ def _exit_combat_to_lobby_and_reenter(
             break
         if is_outer_formation_edit(cur):
             return
-        # If stuck on post-battle Defeat/Victory/Tip screen, tap neutral confirm gently
+        # If recording ended mid-cutscene (e.g. Boss P2 transition or EX animation),
+        # combat HUD reappears a few seconds later -> pause & exit cleanly instead of looping!
+        if (not exited_via_pause) and is_combat_hud(cur):
+            on_stage("动画结束已回到战斗，正在点击暂停「前往大廳」…")
+            exited_via_pause = _try_pause_and_exit_to_lobby(driver, stop_event, on_stage)
+            if exited_via_pause:
+                deadline = max(deadline, time.monotonic() + 20.0)
+                on_stage("等待返回模擬總力戰大厅…")
+            continue
+        # If stuck on post-battle Defeat/Victory/Battle Complete screen, alternate bottom-right 確認 & neutral confirm
         if (time.monotonic() - last_fallback_tap) >= 3.0 and (not is_combat_hud(cur)) and (not is_pause_modal(cur)) and (not is_notice_confirm_popup(cur)):
-            if (deadline - time.monotonic()) < 20.0:
-                driver.tap(*FALLBACK_CONFIRM_XY, sleep_after=0.4)
+            if (deadline - time.monotonic()) < 24.0:
+                tap_xy = BATTLE_COMPLETE_CONFIRM_XY if (fallback_step % 2 == 0) else FALLBACK_CONFIRM_XY
+                fallback_step += 1
+                driver.tap(*tap_xy, sleep_after=0.4)
                 last_fallback_tap = time.monotonic()
                 continue
         _sleep_interruptible(stop_event, 0.45)
@@ -978,7 +1000,7 @@ def _exit_combat_to_lobby_and_reenter(
     if stop_event.is_set():
         return
     if landed_lobby is None:
-        raise RuntimeError("退出战斗后未能在 26s 内返回模擬總力戰大厅")
+        raise RuntimeError("退出战斗后未能在 30s 内返回模擬總力戰大厅")
 
     if reenter_edit:
         _ensure_on_outer_edit(
