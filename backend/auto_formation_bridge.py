@@ -11,6 +11,7 @@ cleanly back to the outer battle launch screen.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import re
@@ -19,11 +20,15 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import cv2
+import numpy as np
+
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
 import adb_manager  # noqa: E402
+import battle_autorun  # noqa: E402
 
 # Outer Formation Edit screen -> "快速編輯 / Quick Formation" button (1280x720)
 OUTER_QUICK_FORMATION_XY = (1195, 185)
@@ -115,20 +120,53 @@ def discover_formation_repo(repo_root: str = "") -> Optional[str]:
     return matched[0]
 
 
+def _fallback_is_formation_screen(frame: Any, mode: Optional[str] = None, _server: Optional[str] = None) -> bool:
+    """Fallback Quick Formation / FRR modal detector for upstream branches predating PR #684."""
+    if frame is None or not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return False
+    f = frame if frame.shape[:2] == (720, 1280) else cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_AREA)
+    if float(cv2.cvtColor(f[66:106, 1140:1215], cv2.COLOR_BGR2GRAY).mean()) < 200.0:
+        return False
+    x_dark = float((cv2.cvtColor(f[72:102, 1226:1258], cv2.COLOR_BGR2GRAY) < 120).mean())
+    if not (0.04 <= x_dark <= 0.45):
+        return False
+    btn = f[572:624, 1095:1245]
+    sky = float(((btn[:, :, 0] > 185) & (btn[:, :, 1] > 170) & ((btn[:, :, 0].astype(np.int16) - btn[:, :, 2].astype(np.int16)) > 45)).mean())
+    if sky < 0.45:
+        return False
+    strip = f[551:554, 450:510]
+    rb_diff = float(strip[:, :, 2].astype(np.float32).mean() - strip[:, :, 0].astype(np.float32).mean())
+    is_frr, is_qf = rb_diff >= 60.0, rb_diff <= -80.0
+    if mode == "frr":
+        return is_frr
+    if mode == "qf":
+        return is_qf
+    return is_frr or is_qf
+
+
+def _fallback_is_outer_formation_screen(frame: Any, _mode: Optional[str] = None, _server: Optional[str] = None) -> bool:
+    return battle_autorun.is_outer_formation_edit(frame)
+
+
 def _ensure_matcher_imported(formation_repo: str):
     norm = os.path.abspath(formation_repo)
     if norm not in sys.path:
         sys.path.insert(0, norm)
     from core.matcher import FormationSpec, assemble_team, get_catalog
     from core.matcher.catalog import AmbiguousDualFormError
-    from core.matcher.formation_matcher import is_formation_screen, is_outer_formation_screen
+    from core.matcher import formation_matcher as _fm
+
+    is_form = getattr(_fm, "is_formation_screen", _fallback_is_formation_screen)
+    is_outer = getattr(_fm, "is_outer_formation_screen", _fallback_is_outer_formation_screen)
+    spec_fields = {f.name for f in dataclasses.fields(FormationSpec)} if dataclasses.is_dataclass(FormationSpec) else set()
     return {
         "FormationSpec": FormationSpec,
         "assemble_team": assemble_team,
         "get_catalog": get_catalog,
-        "is_formation_screen": is_formation_screen,
-        "is_outer_formation_screen": is_outer_formation_screen,
+        "is_formation_screen": is_form,
+        "is_outer_formation_screen": is_outer,
         "AmbiguousDualFormError": AmbiguousDualFormError,
+        "supports_borrow": "borrow" in spec_fields,
     }
 
 
@@ -376,15 +414,22 @@ def run_auto_formation(
         borrow_desc = f"（含助战 {b_entry.get('cn_name') or resolved['borrow_uid']}）"
     _stage(f"正在自动勾选 {len(resolved['strikers'])}+{len(resolved['specials'])} 阵容{borrow_desc}…")
 
-    spec = m["FormationSpec"](
-        mode=mode,
-        strikers=resolved["strikers"],
-        specials=resolved["specials"],
-        strict_special_order=False,
-        confirm=False,
-        borrow=resolved["borrow_uid"],
-        borrow_if_unavailable=resolved["borrow_if_unavailable"],
-    )
+    if resolved["borrow_uid"] and not m.get("supports_borrow", False):
+        raise RuntimeError(
+            "当前 BAAS 分支的 FormationSpec 尚不支持自动借助战，请切换或 worktree 检出 PR #684（feat/auto-formation-hardening）"
+        )
+
+    spec_kwargs: Dict[str, Any] = {
+        "mode": mode,
+        "strikers": resolved["strikers"],
+        "specials": resolved["specials"],
+        "strict_special_order": False,
+        "confirm": False,
+    }
+    if m.get("supports_borrow", False):
+        spec_kwargs["borrow"] = resolved["borrow_uid"]
+        spec_kwargs["borrow_if_unavailable"] = resolved["borrow_if_unavailable"]
+    spec = m["FormationSpec"](**spec_kwargs)
     res = m["assemble_team"](baas, spec, server=server)
     if not res.ok:
         raise RuntimeError(_friendly_error(res.error_code, res.error_message))
@@ -406,10 +451,11 @@ def run_auto_formation(
                 break
 
     elapsed = round(time.perf_counter() - t0, 1)
+    borrowed_uid = getattr(res, "borrowed_uid", None)
     borrowed_name = ""
-    if res.borrowed_uid:
-        b_entry = catalog.student_by_uid.get(res.borrowed_uid) or {}
-        borrowed_name = str(b_entry.get("cn_name") or res.borrowed_uid)
+    if borrowed_uid:
+        b_entry = catalog.student_by_uid.get(borrowed_uid) or {}
+        borrowed_name = str(b_entry.get("cn_name") or borrowed_uid)
 
     summary = f"自动编队完成（{len(res.strikers)}+{len(res.specials)}，耗时 {elapsed}s"
     if borrowed_name:
@@ -422,10 +468,10 @@ def run_auto_formation(
         "mode": mode,
         "strikers": list(res.strikers),
         "specials": list(res.specials),
-        "borrowedUid": res.borrowed_uid,
+        "borrowedUid": borrowed_uid,
         "borrowedName": borrowed_name,
-        "switchedDualForms": list(res.switched_dual_forms),
-        "pagesScanned": int(res.pages_scanned),
+        "switchedDualForms": list(getattr(res, "switched_dual_forms", ()) or ()),
+        "pagesScanned": int(getattr(res, "pages_scanned", 0) or 0),
         "elapsedSec": elapsed,
         "message": summary,
     }
