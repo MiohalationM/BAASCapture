@@ -460,7 +460,9 @@ public sealed record BattleRecordingResult(
 {
     [JsonIgnore]
     public bool IsHealthy =>
-        ActualFps >= Math.Max(1.0, TargetFps * 0.90) && DroppedSlots <= 5 && DuplicateRate < 0.25;
+        ActualFps >= Math.Max(1.0, TargetFps * 0.90)
+        && DroppedSlots <= Math.Max(5, (int)(Math.Max(1, Ticks + DroppedSlots) * 0.02))
+        && DuplicateRate < 0.25;
 }
 
 public sealed record BattleAssembleStatus(

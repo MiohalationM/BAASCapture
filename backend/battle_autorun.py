@@ -665,13 +665,47 @@ def detect_ticket_spend_popup(
 
 
 class AdbDriver:
-    """Thin lossless screencap + input tap driver for Auto-Run Queue."""
+    """Thin lossless screencap + input tap driver for Auto-Run Queue.
 
-    def __init__(self, serial: str, adb_path: str):
+    When ``live_frame_path`` is supplied (populated by ``battle_worker.py`` directly
+    from its active ``RawFrameServer`` RGBA stream), ``capture()`` reads the latest
+    in-flight frame with zero ADB / SurfaceFlinger contention, falling back to
+    ``adb screencap`` only if the snapshot is absent or stale.
+    """
+
+    def __init__(self, serial: str, adb_path: str, live_frame_path: str = ""):
         self.serial = serial
         self.adb = adb_path or adb_manager.find_adb_binary()
+        self.live_frame_path = live_frame_path or ""
+        self._last_tap_wall_ts = 0.0
+
+    def _read_live_frame(self) -> Optional[np.ndarray]:
+        if not self.live_frame_path:
+            return None
+        expected_bytes = 1280 * 720 * 4
+        # After a tap, wait briefly for the active 30 FPS stream to publish a post-tap frame
+        min_mtime = self._last_tap_wall_ts + 0.05 if self._last_tap_wall_ts > 0 else 0.0
+        deadline = time.monotonic() + (0.28 if min_mtime > 0 else 0.0)
+        while True:
+            try:
+                st = os.stat(self.live_frame_path)
+                age = time.time() - st.st_mtime
+                if st.st_size == expected_bytes and age <= 1.5 and st.st_mtime >= min_mtime:
+                    with open(self.live_frame_path, "rb") as f:
+                        raw = f.read()
+                    if len(raw) == expected_bytes:
+                        rgba = np.frombuffer(raw, dtype=np.uint8).reshape((720, 1280, 4))
+                        return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.04)
 
     def capture(self) -> np.ndarray:
+        live = self._read_live_frame()
+        if live is not None:
+            return live
         return adb_manager.capture_lossless_bgr(self.serial)
 
     def tap(self, x: int, y: int, sleep_after: float = 0.25) -> None:
@@ -683,6 +717,7 @@ class AdbDriver:
             timeout=5.0,
             **_SUBPROCESS_KWARGS,
         )
+        self._last_tap_wall_ts = time.time()
         if sleep_after > 0:
             time.sleep(sleep_after)
 

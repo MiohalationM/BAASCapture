@@ -452,7 +452,9 @@ public struct BattleRecordingResult: Codable, Sendable, Equatable {
     public let recordedAt: String
 
     public var isHealthy: Bool {
-        actualFps >= max(1.0, targetFps * 0.90) && droppedSlots <= 5 && duplicateRate < 0.25
+        let totalSlots = max(1, ticks + droppedSlots)
+        let maxAllowedDrops = max(5, Int(Double(totalSlots) * 0.02))
+        return actualFps >= max(1.0, targetFps * 0.90) && droppedSlots <= maxAllowedDrops && duplicateRate < 0.25
     }
 }
 

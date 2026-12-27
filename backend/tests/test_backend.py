@@ -759,6 +759,35 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(marked), 1)
         self.assertTrue(drv.auto_on)
 
+    def test_adb_driver_reads_live_rgba_frame_without_adb_screencap(self):
+        import time
+        import battle_autorun
+
+        with tempfile.TemporaryDirectory() as tmp:
+            live_p = os.path.join(tmp, "live.rgba")
+            rgba = np.zeros((720, 1280, 4), dtype=np.uint8)
+            rgba[:, :, 0] = 200  # R
+            rgba[:, :, 1] = 100  # G
+            rgba[:, :, 2] = 50   # B
+            rgba[:, :, 3] = 255  # A
+            with open(live_p, "wb") as f:
+                f.write(rgba.tobytes())
+
+            drv = battle_autorun.AdbDriver(serial="127.0.0.1:16384", adb_path="/usr/bin/adb", live_frame_path=live_p)
+            with patch.object(battle_autorun.adb_manager, "capture_lossless_bgr", side_effect=AssertionError("should not call adb screencap")):
+                bgr = drv.capture()
+            self.assertEqual(bgr.shape, (720, 1280, 3))
+            self.assertEqual(tuple(int(v) for v in bgr[10, 10]), (50, 100, 200))
+
+            # Stale live file falls back cleanly to adb_manager.capture_lossless_bgr
+            old_ts = time.time() - 5.0
+            os.utime(live_p, (old_ts, old_ts))
+            fallback = np.full((720, 1280, 3), 7, dtype=np.uint8)
+            with patch.object(battle_autorun.adb_manager, "capture_lossless_bgr", return_value=fallback) as m_cap:
+                got = drv.capture()
+            m_cap.assert_called_once_with("127.0.0.1:16384")
+            self.assertEqual(int(got[0, 0, 0]), 7)
+
     def test_windows_recorder_python_candidates_and_appdata_paths(self):
         import battle_manager
         import student_roster_bridge

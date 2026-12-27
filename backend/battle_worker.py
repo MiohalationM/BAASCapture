@@ -171,6 +171,7 @@ def main() -> int:
     p.add_argument("--serial", default="")
     p.add_argument("--adb-path", default="")
     p.add_argument("--preview-dir", default="")
+    p.add_argument("--live-frame-path", default="", help="Optional path for atomic live RGBA_8888 snapshots")
     p.add_argument("--fps", type=float, default=30.0)
     p.add_argument("--duration", type=float, default=50.0, help="0 = manual stop")
     p.add_argument("--dedup-exact", type=int, default=1)
@@ -344,6 +345,38 @@ def main() -> int:
         latest_raw_bytes: Optional[bytes] = None
         max_inflight = max(8, args.writer_threads * 4)
 
+        live_frame_path = Path(args.live_frame_path) if args.live_frame_path else None
+        live_slot_lock = threading.Lock()
+        live_slot_event = threading.Event()
+        live_slot_stop = threading.Event()
+        live_slot_buf: Dict[str, Optional[bytes]] = {"raw": None}
+        live_writer_thread: Optional[threading.Thread] = None
+        t_last_live_push = 0.0
+
+        if live_frame_path is not None:
+            live_frame_path.parent.mkdir(parents=True, exist_ok=True)
+            live_tmp_path = Path(str(live_frame_path) + ".tmp")
+
+            def _live_writer_loop() -> None:
+                while not live_slot_stop.is_set():
+                    live_slot_event.wait(timeout=0.2)
+                    live_slot_event.clear()
+                    with live_slot_lock:
+                        buf = live_slot_buf["raw"]
+                        live_slot_buf["raw"] = None
+                    if not buf:
+                        continue
+                    try:
+                        live_tmp_path.write_bytes(buf)
+                        os.replace(live_tmp_path, live_frame_path)
+                    except OSError:
+                        pass
+
+            live_writer_thread = threading.Thread(
+                target=_live_writer_loop, name="live-frame-writer", daemon=True
+            )
+            live_writer_thread.start()
+
         def drain_ready(block_all: bool = False) -> None:
             nonlocal next_commit_id
             while next_commit_id in inflight:
@@ -415,6 +448,13 @@ def main() -> int:
                 if first_raw_bytes is None:
                     first_raw_bytes = raw
                 latest_raw_bytes = raw
+                if live_frame_path is not None:
+                    now_live = time.monotonic()
+                    if now_live - t_last_live_push >= 0.08:
+                        t_last_live_push = now_live
+                        with live_slot_lock:
+                            live_slot_buf["raw"] = raw
+                        live_slot_event.set()
 
                 jitter_us = int(start_us - sched_us)
                 lat_ms = max(0.0, (done_us - start_us) / 1000.0) + rx_ms
@@ -605,6 +645,20 @@ def main() -> int:
         _emit({"event": "error", "message": str(exc)})
         return 1
     finally:
+        if args.live_frame_path:
+            try:
+                live_slot_stop.set()
+                live_slot_event.set()
+                if live_writer_thread is not None and live_writer_thread.is_alive():
+                    live_writer_thread.join(timeout=1.0)
+            except Exception:
+                pass
+            for _p in (Path(args.live_frame_path), Path(str(args.live_frame_path) + ".tmp")):
+                try:
+                    if _p.exists():
+                        _p.unlink()
+                except OSError:
+                    pass
         if sock is not None:
             try:
                 sock.close()

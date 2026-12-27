@@ -645,6 +645,13 @@ class BattleRecorderManager:
         if fps_tag not in tags:
             tags.append(fps_tag)
 
+        enable_skill_casts = (
+            bool(auto_skill_casts)
+            if auto_skill_casts is not None
+            else bool(plan.get("autoSkillCasts", False))
+        )
+        live_frame_path = os.path.join(preview_dir, "live.rgba") if enable_skill_casts else ""
+
         cmd = [
             py_path,
             "-u",
@@ -665,6 +672,8 @@ class BattleRecorderManager:
             "--formation", ",".join(target_item.get("formation") or []),
             "--tags", ",".join(tags),
         ]
+        if live_frame_path:
+            cmd.extend(["--live-frame-path", live_frame_path])
 
         proc = subprocess.Popen(
             cmd,
@@ -683,15 +692,14 @@ class BattleRecorderManager:
             self._proc = proc
 
         ready_event = threading.Event()
-        enable_skill_casts = (
-            bool(auto_skill_casts)
-            if auto_skill_casts is not None
-            else bool(plan.get("autoSkillCasts", False))
-        )
         choreo: Optional[battle_autorun.CombatSkillChoreographer] = None
         if enable_skill_casts:
             effective_adb = adb_path or adb_manager.find_adb_binary()
-            driver = battle_autorun.AdbDriver(serial=serial, adb_path=effective_adb)
+            driver = battle_autorun.AdbDriver(
+                serial=serial,
+                adb_path=effective_adb,
+                live_frame_path=live_frame_path,
+            )
             choreo = battle_autorun.CombatSkillChoreographer(
                 driver=driver,
                 duration_sec=duration,
@@ -985,6 +993,8 @@ class BattleRecorderManager:
         if fps_tag not in tags:
             tags.append(fps_tag)
 
+        live_frame_path = os.path.join(preview_dir, "live.rgba") if auto_skill_casts else ""
+
         cmd = [
             py_path,
             "-u",
@@ -1005,6 +1015,8 @@ class BattleRecorderManager:
             "--formation", ",".join(item.get("formation") or []),
             "--tags", ",".join(tags),
         ]
+        if live_frame_path:
+            cmd.extend(["--live-frame-path", live_frame_path])
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -1023,7 +1035,11 @@ class BattleRecorderManager:
         ready_event = threading.Event()
         choreo: Optional[battle_autorun.CombatSkillChoreographer] = None
         if auto_skill_casts:
-            driver = battle_autorun.AdbDriver(serial=serial, adb_path=adb_path)
+            driver = battle_autorun.AdbDriver(
+                serial=serial,
+                adb_path=adb_path,
+                live_frame_path=live_frame_path,
+            )
             choreo = battle_autorun.CombatSkillChoreographer(
                 driver=driver,
                 duration_sec=duration,
